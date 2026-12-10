@@ -1,0 +1,42 @@
+{
+	"name": "gemini",
+	"version": "0.1.0",
+	"category": "integration",
+	"description": "Gemini CLI integration",
+	"runtime": "node",
+	"entry": "src/index.ts",
+	"install": "bin/install",
+	"export": {"deny": ["**"]},
+	"credentials": {
+		"gemini-key": "read"
+	},
+	"dependencies": {
+		"chat": {
+			"source": "chat",
+			"version": "^0.7.39"
+		},
+		"md": {
+			"source": "md",
+			"version": "^0.1.0"
+		},
+		"rules": {
+			"source": "rules",
+			"version": "^0.1.0"
+		},
+		"account": {
+			"source": "account",
+			"version": "^0.9.4",
+			"optional": true
+		},
+		"claude": {
+			"source": "claude",
+			"version": "^0.47.1",
+			"optional": true
+		},
+		"project": {
+			"source": "project",
+			"version": "^0.4.0",
+			"optional": true
+		}
+	}
+}

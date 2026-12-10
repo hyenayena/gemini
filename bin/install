@@ -1,0 +1,61 @@
+#!/bin/sh
+# Installs or updates the official Gemini CLI (Google's npm package @google/gemini-cli, unmodified) into .runtime/.
+# GEMINI_VERSION pins a version (X.Y.Z); without it the latest stable one is taken.
+set -eu
+
+MODULE_DIR=$(cd "$(dirname "$0")/.." && pwd)
+RUNTIME="$MODULE_DIR/.runtime"
+REGISTRY="https://registry.npmjs.org/@google/gemini-cli"
+
+command -v node >/dev/null 2>&1 || { echo "Gemini CLI: node is not installed" >&2; exit 1; }
+
+version="${GEMINI_VERSION:-}"
+if [ -z "$version" ]; then
+	version=$(curl -fsSL "$REGISTRY/latest" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>process.stdout.write(String(JSON.parse(s).version??"")))')
+fi
+case "$version" in
+	*[!0-9A-Za-z.-]*|'') echo "Gemini CLI: invalid version \"$version\"" >&2; exit 1 ;;
+esac
+if [ -f "$RUNTIME/gemini/bundle/gemini.js" ] && [ "$(cat "$RUNTIME/version" 2>/dev/null)" = "$version" ]; then
+	echo "Gemini CLI $version is installed"
+	exit 0
+fi
+
+mkdir -p "$RUNTIME"
+work="$RUNTIME/gemini.tmp.$$"
+trap 'rm -rf "$work"' EXIT
+mkdir -p "$work"
+
+# The tarball and its sha512 come from the registry's record of that version; a mismatch stops the install.
+meta=$(curl -fsSL "$REGISTRY/$version")
+tarball=$(printf '%s' "$meta" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>process.stdout.write(String(JSON.parse(s).dist?.tarball??"")))')
+integrity=$(printf '%s' "$meta" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>process.stdout.write(String(JSON.parse(s).dist?.integrity??"")))')
+case "$tarball" in
+	https://registry.npmjs.org/@google/gemini-cli/-/gemini-cli-*.tgz) ;;
+	*) echo "Gemini CLI: unexpected tarball URL \"$tarball\"" >&2; exit 1 ;;
+esac
+case "$integrity" in
+	sha512-*) ;;
+	*) echo "Gemini CLI: the registry gives no sha512 for $version" >&2; exit 1 ;;
+esac
+
+echo "Downloading Gemini CLI $version…"
+curl -fsSL -o "$work/package.tgz" "$tarball"
+actual="sha512-$(node -e 'const c=require("node:crypto"),f=require("node:fs");process.stdout.write(c.createHash("sha512").update(f.readFileSync(process.argv[1])).digest("base64"))' "$work/package.tgz")"
+if [ "$actual" != "$integrity" ]; then
+	echo "Gemini CLI: the download does not match the registry's sha512" >&2
+	exit 1
+fi
+tar -xzf "$work/package.tgz" -C "$work"
+if [ ! -f "$work/package/bundle/gemini.js" ]; then
+	echo "Gemini CLI $version has no bundle/gemini.js" >&2
+	exit 1
+fi
+if ! GEMINI_CLI_NO_RELAUNCH=true HOME="$work" node "$work/package/bundle/gemini.js" --version </dev/null >/dev/null 2>&1; then
+	echo "Gemini CLI $version was downloaded but does not run here" >&2
+	exit 1
+fi
+rm -rf "$RUNTIME/gemini"
+mv "$work/package" "$RUNTIME/gemini"
+printf '%s\n' "$version" > "$RUNTIME/version"
+echo "Gemini CLI $version installed"
