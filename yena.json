@@ -1,6 +1,6 @@
 {
 	"name": "gemini",
-	"version": "0.1.0",
+	"version": "0.1.1",
 	"category": "integration",
 	"description": "Gemini CLI integration",
 	"runtime": "node",
@@ -21,16 +21,12 @@
 		},
 		"rules": {
 			"source": "rules",
-			"version": "^0.1.0"
+			"version": "^0.2.0",
+			"optional": true
 		},
 		"account": {
 			"source": "account",
 			"version": "^0.9.4",
-			"optional": true
-		},
-		"claude": {
-			"source": "claude",
-			"version": "^0.47.1",
 			"optional": true
 		},
 		"project": {

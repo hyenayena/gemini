@@ -1,6 +1,7 @@
 import {EventEmitter} from 'node:events';
 import {PassThrough} from 'node:stream';
 import type {Logger} from '../../../src/api.js';
+import type {policyRules} from '../src/policy.js';
 import type {AgentProcess} from '../src/session.js';
 
 export const noopLog: Logger = {
@@ -120,3 +121,26 @@ export class FakeAgent {
 }
 
 export const tick = (ms = 0): Promise<void> => new Promise(r => setTimeout(r, ms));
+
+// The policy engine's view of a call: the arguments as JSON with sorted top-level keys wrapped in NUL.
+const argsJson = (args: Record<string, unknown>): string =>
+	`{${Object.keys(args)
+		.sort()
+		.map(k => `\0${JSON.stringify(k)}:${JSON.stringify(args[k])}\0`)
+		.join(',')}}`;
+
+const MODES_ALL = ['default', 'autoEdit', 'yolo', 'plan'];
+
+// The decision of the highest-priority rule that matches, as gemini picks it (undefined: gemini's own defaults).
+export const decide = (rules: ReturnType<typeof policyRules>, tool: string, args: Record<string, unknown>, mode = 'default'): string | undefined => {
+	const json = argsJson(args);
+	const hits = rules
+		.filter(r => (r.modes ?? MODES_ALL).includes(mode))
+		.filter(r => {
+			const names = Array.isArray(r.tools) ? r.tools : [r.tools];
+			const named = names.some(n => n === tool || n === '*' || (n.endsWith('*') && tool.startsWith(n.slice(0, -1))));
+			return named && (r.args === undefined || new RegExp(r.args).test(json));
+		})
+		.sort((a, b) => b.priority - a.priority);
+	return hits[0]?.decision;
+};

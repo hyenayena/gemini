@@ -28,6 +28,7 @@ import {
 	type SpawnSpec,
 } from './runtime.js';
 import {presentDirs} from './policy.js';
+import {loadRulesPolicy, NO_RULES_NOTICE, type RulesPolicy} from './deps/rules.js';
 import {GeminiChatSession, type AgentProcess} from './session.js';
 import {isModelId, Store} from './store.js';
 
@@ -40,6 +41,8 @@ export type ProviderDeps = {
 	// Tests replace gemini and the bubblewrap probe.
 	spawn?: (spec: SpawnSpec) => AgentProcess;
 	sandboxProblem?: () => string | undefined;
+	// Tests replace the rules module (null: not installed).
+	rules?: () => Promise<RulesPolicy | undefined>;
 	askTimeoutMs?: number;
 };
 
@@ -79,8 +82,14 @@ export function createGeminiProvider(deps: ProviderDeps, hub: Hub): ChatProvider
 	};
 
 	const makeSession = async (apiKey: ApiKey, opts: {resume?: string; model?: string; mode?: OpenRequest['mode']; readOnly?: boolean; record: boolean; notice: (text: string) => void}) => {
-		const sandbox = sandboxFor(opts.notice);
-		const policy = await gatherPolicy({paths, log, projects: await withProjects(paths)}, {shell: sandbox.shell, ...(opts.readOnly && {readOnly: true})});
+		const rules = await (deps.rules ?? loadRulesPolicy)();
+		if (!rules) {
+			log.warn('rules module missing: tools off');
+			opts.notice(NO_RULES_NOTICE);
+		}
+		// Without tools there is no shell to sandbox.
+		const sandbox = rules ? sandboxFor(opts.notice) : {on: false, shell: false};
+		const policy = await gatherPolicy({paths, log, projects: await withProjects(paths), ...(rules && {rules})}, {shell: sandbox.shell, ...(opts.readOnly && {readOnly: true})});
 		writeGeminiConfig(paths, policy);
 		const env = buildEnv(deps.env, paths.home);
 		const spawn = deps.spawn ?? spawnAgent;
@@ -103,7 +112,7 @@ export function createGeminiProvider(deps: ProviderDeps, hub: Hub): ChatProvider
 			redact,
 			log,
 			editable: editableIn(policy.readOnlyChat ? [] : policy.writable),
-			...(opts.readOnly && {denyAll: true}),
+			...((opts.readOnly || policy.toolsOff) && {denyAll: true}),
 			hooks: {
 				session: (id, model) => {
 					if (!record) return;

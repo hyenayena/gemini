@@ -2,7 +2,7 @@
 
 Gemini CLI integration for yena: the chat provider `gemini` (label `Gemini CLI`). It drives Google's official, unmodified `gemini` CLI (npm `@google/gemini-cli`) over the Agent Client Protocol (`gemini --acp`, JSON-RPC on stdin and stdout), the way Google documents it for IDE and tool integrations. It never calls the Gemini API itself.
 
-It is a yena plugin (`runtime: "node"`, `entry: src/index.ts`, `install: bin/install`, version 0.1.0). It depends on chat `^0.7.39` (the contract and `registerChatProvider`), md and rules; account (`^0.9.4`, the `gemini-key` kind), claude (`^0.47.1`, its `deniedPathsFor`) and project are optional and loaded at runtime. It loads no UI: the views are chat's.
+It is a yena plugin (`runtime: "node"`, `entry: src/index.ts`, `install: bin/install`, version 0.1.0). It depends on chat `^0.7.39` (the contract and `registerChatProvider`) and md; rules (`^0.2.0`, what the chat may touch), account (`^0.9.4`, the `gemini-key` kind) and project are optional and loaded at runtime. Without rules the chat only talks: one admin rule refuses every tool, no shell, sandbox or extra folders, and the chat says so. It loads no UI: the views are chat's.
 
 ## Use
 
@@ -22,7 +22,7 @@ Before every start the provider writes:
 
 - `home/.gemini/settings.json`: `security.auth.selectedType = "gemini-api-key"`; auto-update, its notice, usage statistics, telemetry, hooks (`hooksConfig`), skills, IDE mode, folder trust and gemini's own sandbox off; no MCP servers; YOLO mode and permanent ("all future sessions") approvals off.
 - `policy/yena.toml`, loaded with `--admin-policy`: the admin tier outranks gemini's defaults, the user tier and every "allow always" of the session. Rules (gemini matches a regex over the call's arguments as JSON):
-  - deny, every tool: an argument that names a denied path (the account module's secrets, claude's data folder, the `.yenarules` deny-read paths, `<checkout>/.yena`, `~/.ssh`, this module's `state.json`, other chats' private run folders in `/tmp`), absolute anywhere (a command line included) or relative to the workspace in the file tools;
+  - deny, every tool: an argument that names a denied path (the rules module's `resolvePolicy`: its shared denies, the `.yenarules` deny-read paths and this module's `state.json`), absolute anywhere (a command line included) or relative to the workspace in the file tools;
   - deny: a file-tool path with a `..` segment; every MCP tool (`mcp_*`);
   - deny writes (`write_file`, `replace`) to the rules files and deny-write paths; ask for the `.yenarules` ask-read and ask-write paths;
   - writes ask inside the isolated projects (relative paths too when the checkout itself is isolated) and are denied everywhere else (default mode; plan mode keeps gemini's own read-only rules);
@@ -67,7 +67,7 @@ Chats are one at a time, local only (no background runner, no hosted chat, no mo
 
 ## Development
 
-`./yena dev check gemini`. The tests drive a fake `gemini --acp` (`tests/helpers.ts`) and check the policy rules with a model of gemini's matcher; nothing in them runs the real CLI.
+`./yena dev check gemini`. The tests drive a fake `gemini --acp` (`tests/helpers.ts`) and check the policy rules with a model of gemini's matcher (`decide` in `tests/helpers.ts`), also against the rules module's conformance kit (`tests/conformance.test.ts`); nothing in them runs the real CLI.
 
 ## Terms
 

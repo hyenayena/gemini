@@ -1,14 +1,12 @@
 import {spawn, spawnSync} from 'node:child_process';
 import {accessSync, chmodSync, constants, existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync} from 'node:fs';
-import {homedir, tmpdir} from 'node:os';
+import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import type {Logger} from '../../../src/api.js';
-import {loadAccountDenied} from './deps/account.js';
-import {loadClaudeDenied} from './deps/claude.js';
 import {hubDirFor} from './deps/md.js';
 import {loadProjectAccess, type ProjectAccessReader} from './deps/project.js';
-import {INDEX_MAX_AGE_MS, rulesIndex, rulesLists} from './deps/rules.js';
+import type {RulesPolicy} from './deps/rules.js';
 import {bwrapArgs, isInside, policyToml, settingsJson, type PolicyInput} from './policy.js';
 import type {AgentProcess} from './session.js';
 
@@ -58,11 +56,6 @@ export const ensurePrivateDir = (dir: string): void => {
 	chmodSync(dir, 0o700);
 };
 
-const uid = (): string => (typeof process.getuid === 'function' ? String(process.getuid()) : 'user');
-
-// Other chats' private run folders in /tmp (outside the sandbox gemini sees the container's /tmp).
-const closedTmp = (): string[] => [`yena-claude-${uid()}`, `yena-serve-${uid()}`, `yena-grok-${uid()}`].map(n => path.join(tmpdir(), n));
-
 const ENV_KEEP = ['PATH', 'LANG', 'LC_ALL', 'LC_CTYPE', 'TERM', 'TZ', 'SSL_CERT_FILE', 'SSL_CERT_DIR', 'NODE_EXTRA_CA_CERTS', 'HTTPS_PROXY', 'HTTP_PROXY', 'NO_PROXY'];
 
 // The key never goes into the environment (commands gemini runs would inherit it): it is sent in `authenticate`.
@@ -81,51 +74,54 @@ export type PolicyEnv = {
 	paths: Paths;
 	log: Logger;
 	projects?: ProjectAccessReader;
+	// The rules module; without it the chat gets no tools.
+	rules?: RulesPolicy;
 };
 
 export async function withProjects(paths: Paths): Promise<ProjectAccessReader | undefined> {
 	return loadProjectAccess(paths.dataDir, paths.hubDir);
 }
 
+// What the chat may touch, as the rules module decides it; gemini only writes it into its policy and sandbox.
 export async function gatherPolicy(env: PolicyEnv, opts: {readOnly?: boolean; shell: boolean}): Promise<PolicyInput> {
-	const {paths, log, projects} = env;
-	const access = await projects?.read();
-	const writable = access?.writable ?? [];
-	const index = rulesIndex(paths.dataDir, {root: paths.projectDir});
-	const rules = await rulesLists(
-		{
-			roots: [paths.projectDir, paths.hubDir],
-			...(projects && {projects: () => projects.read()}),
-			...(projects?.rulesFile && {rulesFile: (name: string) => projects.rulesFile?.(name)}),
-			index,
-			modules: async () => (await index.layout())?.modules ?? [],
-		},
-		{maxAgeMs: INDEX_MAX_AGE_MS},
-	);
-	if (rules.truncated) log.warn('rules expansion truncated');
-	const accountDenied = (await loadAccountDenied(paths.dataDir)) ?? [];
-	const claudeDenied = (await loadClaudeDenied(paths.dataDir)) ?? [];
-	const deny = [
-		...accountDenied,
-		...claudeDenied,
-		...rules.denyRead,
-		path.join(paths.projectDir, '.yena'),
-		path.join(homedir(), '.ssh'),
-		paths.stateFile,
-		...closedTmp(),
-	];
+	const {paths, log, projects, rules} = env;
+	if (!rules) return toolsOffInput(paths);
+	const policy = await rules.resolvePolicy({
+		provider: 'gemini',
+		dataDir: paths.dataDir,
+		projectDir: paths.projectDir,
+		...(projects && {projects}),
+		ownDenied: [paths.stateFile],
+		ownReadOnly: [paths.policyDir, paths.settingsFile],
+		...(opts.readOnly && {readOnly: true}),
+	});
+	if (policy.truncated) log.warn('rules expansion truncated');
 	return {
 		cwd: paths.projectDir,
-		writable,
-		readOnly: [...rules.denyWrite, ...rules.rulesFiles, paths.policyDir, paths.settingsFile],
-		deny,
-		askRead: rules.askRead,
-		askWrite: rules.askWrite,
+		writable: policy.writable,
+		readOnly: policy.readOnly,
+		deny: policy.deny,
+		askRead: policy.askRead,
+		askWrite: policy.askWrite,
 		home: paths.home,
 		shell: opts.shell,
-		...(opts.readOnly && {readOnlyChat: true}),
+		...(policy.readOnlyChat && {readOnlyChat: true}),
 	};
 }
+
+// No rules module: no tool runs, so nothing is listed.
+export const toolsOffInput = (paths: Paths): PolicyInput => ({
+	cwd: paths.projectDir,
+	writable: [],
+	readOnly: [],
+	deny: [],
+	askRead: [],
+	askWrite: [],
+	home: paths.home,
+	shell: false,
+	readOnlyChat: true,
+	toolsOff: true,
+});
 
 const writePrivate = (file: string, text: string): void => {
 	writeFileSync(file, text, {mode: 0o600});

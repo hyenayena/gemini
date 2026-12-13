@@ -11,7 +11,7 @@ import {FakeAgent, noopLog} from './helpers.js';
 
 const KEY = 'AIza' + 'K3y_'.repeat(9);
 
-const setup = (opts: {key?: boolean; sandbox?: 'on'; problem?: string} = {}) => {
+const setup = (opts: {key?: boolean; sandbox?: 'on'; problem?: string; noRules?: boolean; onPrompt?: (agent: FakeAgent) => void} = {}) => {
 	const root = mkdtempSync(path.join(tmpdir(), 'gemini-provider-'));
 	const moduleDir = path.join(root, 'modules', 'gemini');
 	mkdirSync(path.join(moduleDir, '.runtime', 'gemini', 'bundle'), {recursive: true});
@@ -42,10 +42,12 @@ const setup = (opts: {key?: boolean; sandbox?: 'on'; problem?: string} = {}) => 
 			credentials,
 			env: {PATH: '/bin', ANTHROPIC_API_KEY: 'sk-ant-secret', GEMINI_API_KEY: ''},
 			sandboxProblem: () => opts.problem,
+			...(opts.noRules && {rules: async () => undefined}),
 			spawn: spec => {
 				spawns.push(spec);
 				const agent = new FakeAgent();
 				agent.handlers['session/prompt'] = (_p, msg) => {
+					opts.onPrompt?.(agent);
 					agent.update({sessionUpdate: 'agent_message_chunk', content: {type: 'text', text: `answer to ${_p.prompt.at(-1).text}`}});
 					setTimeout(() => agent.reply(msg.id!, {stopReason: 'end_turn'}), 2);
 					return undefined;
@@ -121,6 +123,40 @@ test('the sandbox wraps gemini in bubblewrap; when it cannot start the shell is 
 	assert.match(notices[0]!, /shell is off/);
 	second!.close();
 	await second!.flush();
+});
+
+test('without the rules module the chat only talks: every tool refused, no shell, sandbox or extra folders, and it says so', async () => {
+	notices.length = 0;
+	let permission: unknown;
+	const {provider, paths, spawns} = setup({
+		key: true,
+		sandbox: 'on',
+		noRules: true,
+		onPrompt: agent =>
+			void agent
+				.ask('session/request_permission', {
+					sessionId: 'sess-1',
+					toolCall: {toolCallId: 'r', title: 'read', kind: 'read'},
+					options: [
+						{optionId: 'y', name: 'Allow', kind: 'allow_once'},
+						{optionId: 'n', name: 'Reject', kind: 'reject_once'},
+					],
+				})
+				.then(r => (permission = r.result)),
+	});
+	const opened = await provider.open({origin: 'user', fresh: true}, io);
+	assert.ok(opened);
+	assert.match(notices[0]!, /rules module is not installed/);
+	assert.equal(spawns[0]!.sandbox, undefined);
+	assert.deepEqual(spawns[0]!.include, []);
+	const policy = readFileSync(path.join(paths.policyDir, 'yena.toml'), 'utf8');
+	assert.equal(policy.match(/\[\[rule\]\]/g)?.length, 1);
+	assert.match(policy, /toolName = "\*"\ndecision = "deny"\npriority = 999/);
+	opened.session.send('hi');
+	while (permission === undefined) await new Promise(r => setTimeout(r, 2));
+	assert.deepEqual(permission, {outcome: {outcome: 'selected', optionId: 'n'}});
+	opened.close();
+	await opened.flush();
 });
 
 test('ask: a read-only one-shot that prints the answer and records it', async () => {

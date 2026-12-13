@@ -21,6 +21,8 @@ export type PolicyInput = {
 	// The shell tool: off when the sandbox is wanted but bubblewrap cannot start.
 	shell: boolean;
 	readOnlyChat?: boolean;
+	// No rules module: every tool is refused.
+	toolsOff?: boolean;
 };
 
 const GLOB = /[*?[\]]/;
@@ -109,7 +111,10 @@ const ruleToml = (r: Rule): string =>
 // Modes in which yena decides about writes; plan mode keeps gemini's own read-only rules.
 const WRITE_MODES = ['default', 'autoEdit', 'yolo'];
 
+export const TOOLS_OFF_MESSAGE = 'This chat has no tools: the rules module is not installed';
+
 export function policyRules(input: PolicyInput): Rule[] {
+	if (input.toolsOff) return [{tools: '*', decision: 'deny', priority: 999, message: TOOLS_OFF_MESSAGE}];
 	const rules: Rule[] = [];
 	const deny = rulePaths(input.deny);
 	const closed = 'yena keeps this path closed to the chat';
