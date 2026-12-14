@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 import {after, test} from 'node:test';
-import {checkConformance, conformanceFixture, type PathPolicy, type PolicyRequest, type Verdict} from '../../rules/src/public.js';
 import {policyRules, WRITE_TOOLS} from '../src/policy.js';
 import {gatherPolicy, resolvePaths} from '../src/runtime.js';
-import {loadRulesPolicy} from '../src/deps/rules.js';
+import {loadRulesKit, loadRulesPolicy, type PathPolicy, type PolicyRequest, type Verdict} from '../src/deps/rules.js';
 import {decide, noopLog} from './helpers.js';
 
+const {checkConformance, conformanceFixture} = await loadRulesKit();
 const fx = conformanceFixture('gemini');
 after(fx.remove);
 

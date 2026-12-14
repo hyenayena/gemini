@@ -12,8 +12,16 @@ const plugin: ModulePlugin = host => {
 	const hub: Hub = {open: undefined, asking: undefined};
 	const base = {paths, store, log, env: process.env, ...(host.credentials && {credentials: host.credentials})};
 	const provider = createGeminiProvider(base, hub);
-	if (!registerChatProvider(provider)) log.warn('chat provider not registered');
-	process.once('exit', () => hub.open?.session.close());
+	const unregister = registerChatProvider(provider);
+	if (!unregister) log.warn('chat provider not registered');
+	const onExit = (): void => hub.open?.session.close();
+	process.once('exit', onExit);
+	// A reload (mod reload): the provider leaves chat and this copy's open session closes.
+	host.onDispose?.(() => {
+		unregister?.();
+		process.off('exit', onExit);
+		onExit();
+	});
 	return [createGeminiCommand({...base, hub})];
 };
 
