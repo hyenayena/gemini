@@ -34,6 +34,7 @@ import {
 	TIER_MODEL,
 	withProjects,
 	writeGeminiConfig,
+	writeInstructions,
 	writeVoiceConfig,
 	type Paths,
 	type SpawnSpec,
@@ -42,6 +43,7 @@ import {presentDirs, userDecides} from './policy.js';
 import {loadRulesPolicy, NO_RULES_NOTICE, type RulesPolicy} from './deps/rules.js';
 import {GeminiChatSession, type AgentProcess, type Launch} from './session.js';
 import {seedText} from './seed.js';
+import {readInstructions} from './instructions.js';
 import {isModelId, NOT_IN_RECORD, Store} from './store.js';
 import {checkTools, createTable, TABLE_TOOLS} from './table.js';
 
@@ -160,16 +162,17 @@ export function createGeminiProvider(deps: ProviderDeps, hub: Hub): ChatProvider
 			});
 		};
 		const start = (launch: Launch): AgentProcess => {
+			const instructions = profile?.loadInstructions === false ? undefined : readInstructions(paths.hubDir, policy.deny, opts.notice);
 			if (profile) {
 				const tools = policy.toolsOff || launch.server === undefined ? [] : TABLE_TOOLS.map(t => consoleToolName(launch.server!, t));
-				const system = `${profile.appendSystemPrompt}${tools.length > 0 ? `\n\nHere the tool Agent is called ${tools[0]} and the tool SendMessage is called ${tools[1]}.` : ''}`;
+				const system = `${profile.appendSystemPrompt}${instructions !== undefined ? `\n\n${instructions}` : ''}${tools.length > 0 ? `\n\nHere the tool Agent is called ${tools[0]} and the tool SendMessage is called ${tools[1]}.` : ''}`;
 				return spawn({script: paths.script, cwd, env: {...env, GEMINI_SYSTEM_MD: writeVoiceConfig(paths, policyDir, system, tools)}, policyDir, ...(launch.model !== undefined && {model: launch.model})});
 			}
 			writeGeminiConfig(paths, policyDir, policy, launch.server);
 			const spec: SpawnSpec = {
 				script: paths.script,
 				cwd: paths.projectDir,
-				env,
+				env: {...env, ...(instructions !== undefined && {GEMINI_CLI_SYSTEM_SETTINGS_PATH: writeInstructions(paths, policyDir, instructions)})},
 				policyDir,
 				include: policy.readOnlyChat ? [] : presentDirs(policy.writable).filter(d => d !== paths.projectDir),
 				...(launch.model !== undefined && {model: launch.model}),

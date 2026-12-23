@@ -160,6 +160,19 @@ export function writeVoiceConfig(paths: Paths, policyDir: string, system: string
 	return file;
 }
 
+const INSTRUCTIONS_FILE = 'yena-instructions.md';
+
+// The user's standing instructions as one more context file of gemini's home. Only a gemini that gets the returned
+// settings file reads it, so the agents of a module chat and the check of auto mode do not.
+export function writeInstructions(paths: Paths, policyDir: string, text: string): string {
+	// Gemini puts files named with @ into a context file, but not inside a code block, so all of it is one.
+	const fence = '`'.repeat(Math.max(3, ...[...text.matchAll(/`+/g)].map(m => m[0].length + 1)));
+	writePrivate(path.join(paths.geminiHome, INSTRUCTIONS_FILE), `${fence}md\n${text}\n${fence}\n`);
+	const settings = path.join(policyDir, 'settings.json');
+	writePrivate(settings, `${JSON.stringify({context: {fileName: ['GEMINI.md', INSTRUCTIONS_FILE]}})}\n`);
+	return settings;
+}
+
 function writeConfig(paths: Paths, policyDir: string, policy: string): void {
 	ensurePrivateDir(paths.home);
 	ensurePrivateDir(paths.geminiHome);

@@ -409,3 +409,23 @@ test('auto mode asks a second gemini that has no tools', async () => {
 	opened.close();
 	await opened.flush();
 });
+
+test('the CLAUDE.md of the md hub goes to every chat, not to a clan', async () => {
+	const {provider, paths, spawns} = setup({key: true});
+	const start = async (extra: object) => {
+		const opened = (await provider.open({origin: 'user', fresh: true, ...extra}, io))!;
+		const file = spawns.at(-1)!.env['GEMINI_CLI_SYSTEM_SETTINGS_PATH'];
+		const settings = file === undefined ? undefined : JSON.parse(readFileSync(file, 'utf8'));
+		opened.close();
+		await opened.flush();
+		return settings;
+	};
+	assert.equal(await start({}), undefined, 'there is none');
+	mkdirSync(paths.hubDir, {recursive: true});
+	writeFileSync(path.join(paths.hubDir, 'CLAUDE.md'), 'Answer in Ukrainian.\n```sh\nls\n```\n@SOUL.md');
+	assert.deepEqual(await start({}), {context: {fileName: ['GEMINI.md', 'yena-instructions.md']}});
+	const text = readFileSync(path.join(paths.geminiHome, 'yena-instructions.md'), 'utf8');
+	assert.match(text, /^````md\n[\s\S]*Answer in Ukrainian\.[\s\S]*@SOUL\.md\n````\n$/);
+	assert.equal(await start({profile: {...clan, loadInstructions: false}}), undefined);
+	assert.doesNotMatch(readFileSync(path.join(paths.geminiHome, 'settings.json'), 'utf8'), /yena-instructions/);
+});
