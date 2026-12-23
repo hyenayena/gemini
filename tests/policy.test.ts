@@ -3,8 +3,8 @@ import {mkdirSync, mkdtempSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {test} from 'node:test';
-import {bwrapArgs, isInside, literal, policyRules, policyToml, settingsJson, type PolicyInput} from '../src/policy.js';
-import {geminiArgs} from '../src/runtime.js';
+import {bwrapArgs, isInside, literal, policyRules, policyToml, settingsJson, userDecides, type PolicyInput} from '../src/policy.js';
+import {editableIn, geminiArgs} from '../src/runtime.js';
 import {decide} from './helpers.js';
 
 const dir = () => mkdtempSync(path.join(tmpdir(), 'gemini-policy-'));
@@ -146,4 +146,17 @@ test('what a file says is not taken for its path', () => {
 	assert.equal(decide(rules, 'write_file', {file_path: '.yenarules', content: ''}), 'deny');
 	assert.equal(decide(rules, 'glob', {pattern: 'src/../secrets/*'}), 'deny');
 	assert.equal(decide(rules, 'grep_search', {pattern: '"../', dir_path: 'src'}), undefined);
+});
+
+test('a path a rules file asks about is left to the user in every mode', () => {
+	const asks = userDecides({askRead: ['/app/secret.txt'], askWrite: ['/app/deploy']}, '/app');
+	assert.equal(asks({toolName: 'Edit', path: '/app/deploy/x.sh', input: {}}), true);
+	assert.equal(asks({toolName: 'Edit', path: 'deploy/x.sh', input: {}}), true);
+	assert.equal(asks({toolName: 'Edit', path: '/app/src/x.ts', input: {}}), false);
+	assert.equal(asks({toolName: 'Bash', input: {command: 'cat ./secret.txt'}}), true);
+	assert.equal(asks({toolName: 'Bash', input: {command: 'ls'}}), false);
+	const editable = editableIn(['/app'], ['/app/deploy']);
+	assert.equal(editable('/app/src/x.ts'), true);
+	assert.equal(editable('/app/deploy/x.sh'), false);
+	assert.equal(editable('/etc/passwd'), false);
 });

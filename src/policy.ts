@@ -55,6 +55,23 @@ export const isInside = (p: string, dirs: readonly string[]): boolean => {
 	return dirs.some(d => n === d || n.startsWith(d.endsWith('/') ? d : `${d}/`));
 };
 
+const cleanParent = (p: string): string => {
+	let q = path.normalize(p);
+	while (GLOB.test(q) && q !== '/') q = path.dirname(q);
+	return q;
+};
+
+// Whether a rules file keeps this action for the user, so that auto mode has no say. A command or another tool is
+// matched by its text, by the last part of the path too: one question too many is better than one too few.
+export const userDecides = (input: Pick<PolicyInput, 'askRead' | 'askWrite'>, cwd: string) => (r: {toolName: string; path?: string; input: Record<string, unknown>}): boolean => {
+	const asked = [...input.askRead, ...input.askWrite].map(cleanParent);
+	if (asked.length === 0) return false;
+	if (r.path !== undefined && isInside(path.resolve(cwd, r.path), asked)) return true;
+	if (r.toolName === 'Edit' || r.toolName === 'Write') return false;
+	const text = JSON.stringify(r.input);
+	return asked.some(p => p === '/' || text.includes(path.basename(p)));
+};
+
 export const presentDirs = (dirs: readonly string[]): string[] => dirs.filter(d => existsSync(d));
 
 // --- the policy file
@@ -183,8 +200,16 @@ export function policyRules(input: PolicyInput, server?: string): Rule[] {
 	return rules;
 }
 
-export function policyToml(input: PolicyInput, server?: string): string {
-	return ['# Written by yena before every start of gemini; changes here are lost.', '', ...policyRules(input, server).map(ruleToml)].join('\n');
+const policyFile = (rules: Rule[]): string => ['# Written by yena before every start of gemini; changes here are lost.', '', ...rules.map(ruleToml)].join('\n');
+
+export const policyToml = (input: PolicyInput, server?: string): string => policyFile(policyRules(input, server));
+
+// No tools but these, by the names gemini gives them: a module chat and the second Geminis beside a chat.
+export function closedToml(tools: string[] = []): string {
+	return policyFile([
+		{tools: '*', decision: 'deny', priority: 980, message: 'This chat has no such tool'},
+		...(tools.length > 0 ? [{tools, decision: 'allow' as const, priority: 990}] : []),
+	]);
 }
 
 // Gemini's user settings: an API key only, no updates, telemetry, hooks, MCP servers, skills or extensions of its own.

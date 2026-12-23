@@ -92,6 +92,8 @@ export class FakeAgent {
 			return;
 		}
 		const result = h(m.params, m);
+		// As the real one, it asks the servers it is given for their tools.
+		if (m.method === 'session/new' || m.method === 'session/load') for (const s of m.params.mcpServers ?? []) void mcp(s, 'tools/list', {}).catch(() => undefined);
 		if (result instanceof Promise) result.then(r => this.send({id: m.id, result: r}), e => this.send({id: m.id, error: {code: -32000, message: String(e?.message ?? e)}}));
 		else if (result !== undefined) this.send({id: m.id, result});
 	}

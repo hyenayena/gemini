@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {request} from 'node:http';
 import {test} from 'node:test';
 import type {CommandBridge} from '../../../src/api.js';
-import {consoleServerName, createConsoleTools, neverAlways, startConsoleServer, type ConsoleServer} from '../src/console.js';
+import {consoleServerName, consoleToolSpecs, createConsoleTools, neverAlways, startConsoleServer, type ConsoleServer} from '../src/console.js';
 import {fakeBridge, mcp, noopLog, tick} from './helpers.js';
 
 const never = new AbortController().signal;
@@ -64,7 +64,7 @@ const raw = (server: ConsoleServer, opts: {method?: string; path?: string; heade
 	});
 
 test('the server answers only its own chat: the token, no web page, no other path', async () => {
-	const server = await startConsoleServer({name: 'yenax', call: async () => ({content: []}), log: noopLog});
+	const server = await startConsoleServer({name: 'yenax', tools: consoleToolSpecs(), call: async () => ({content: []}), log: noopLog});
 	try {
 		assert.match(server.entry.url, /^http:\/\/127\.0\.0\.1:\d+\/mcp$/);
 		assert.equal(await raw(server, {}), 200);
@@ -85,7 +85,7 @@ test('the server answers only its own chat: the token, no web page, no other pat
 
 test('the protocol: initialize, the tools, a call that waits with comments, an unknown tool', async () => {
 	const server = await startConsoleServer({
-		name: 'yenax',
+		name: 'yenax', tools: consoleToolSpecs(),
 		call: async (name, args) => {
 			await tick(40);
 			return {content: [{type: 'text', text: `${name} ${JSON.stringify(args)}`}]};
@@ -112,7 +112,7 @@ test('the protocol: initialize, the tools, a call that waits with comments, an u
 test('a call ends when the CLI goes away, cancels it or the turn is interrupted', async () => {
 	const signals: AbortSignal[] = [];
 	const server = await startConsoleServer({
-		name: 'yenax',
+		name: 'yenax', tools: consoleToolSpecs(),
 		call: (_n, _a, signal) => {
 			signals.push(signal);
 			return new Promise(resolve => signal.addEventListener('abort', () => resolve({content: [], isError: true})));

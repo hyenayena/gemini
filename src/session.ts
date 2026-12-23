@@ -1,10 +1,14 @@
 import type {Readable, Writable} from 'node:stream';
 import type {CommandBridge, CommandConfirmRequest, Logger} from '../../../src/api.js';
 import {AcpConnection, AcpError, methodNotFound} from './acp.js';
+import {stopProcess} from './aside.js';
+import {NOT_CHECKED, type Judge} from './auto.js';
 import {
 	commandKey,
 	consoleServerName,
+	consoleToolSpecs,
 	createConsoleTools,
+	isConsoleTool,
 	neverAlways,
 	startConsoleServer,
 	type ConsoleServer,
@@ -38,6 +42,7 @@ import {
 } from './deps/chat.js';
 import {sanitizeText} from './kit.js';
 import {canonicalTool, consoleToolOf, contentText, isRecord, readCommands, readModel, readModes, readOptions, readPlan, readToolCall, str, toolResultText, type Canonical, type Command, type ToolCall} from './map.js';
+import {TABLE_SERVER, type Table} from './table.js';
 
 export type AgentProcess = {
 	stdin: Writable;
@@ -74,6 +79,10 @@ export type GeminiSessionOptions = {
 	commandBridge?: CommandBridge;
 	// Throws when no more chats may work now.
 	admitTurn?: () => void;
+	// Auto mode: what looks at an action first, and what it may not decide.
+	auto?: {judge: Judge; userDecides: (request: ToolRequest) => boolean};
+	// A module chat: its tools instead of the console's.
+	table?: Table;
 	redact: (text: string) => string;
 	log: Logger;
 	// An edit the user need not confirm in acceptEdits mode: inside a writable root (the sandbox holds the rest).
@@ -89,7 +98,9 @@ export type GeminiSessionOptions = {
 const PROTOCOL_VERSION = 1;
 const SILENCE_MS = 10 * 60 * 1000;
 const CANCEL_GRACE_MS = 8000;
-const KILL_GRACE_MS = 3000;
+// How long a module chat waits for the CLI to take its tools.
+const TOOLS_WAIT_MS = 5000;
+const SAID_KEEP = 6;
 const STDERR_KEEP = 4096;
 const MAX_TOOLS = 512;
 
@@ -114,6 +125,9 @@ const STOP_ERROR: Record<string, string> = {
 
 // Gemini tells a mode change as a text chunk of its own.
 const MODE_UPDATE = /^\[MODE_UPDATE\] ([A-Za-z_]+)$/;
+
+// Shown with a question that auto mode left to the user.
+const whyAsked = (reason: string | undefined): ToolRequest['highlights'] => (reason === undefined ? [] : [{level: 'info', text: `Auto mode asks: ${reason}`}]);
 
 const cancelled = {outcome: {outcome: 'cancelled'}};
 const selected = (optionId: string) => ({outcome: {outcome: 'selected', optionId}});
@@ -142,7 +156,13 @@ export class GeminiChatSession implements ChatSession {
 	private modelChanged = false;
 	private console: ConsoleServer | undefined;
 	private readonly consoleTools: ConsoleTools | undefined;
-	private consoleCalls = 0;
+	// Console commands, agents and checks of auto mode that run now: the CLI is silent because of them.
+	private busy = 0;
+	// What the user wrote last, for auto mode.
+	private said: string[] = [];
+	private autoFailed = false;
+	// Calls of agents that have no answer yet.
+	private readonly calling = new Set<string>();
 	// Console commands the user allowed for the rest of the chat.
 	private readonly approved = new Set<string>();
 	private seed: string | undefined;
@@ -156,6 +176,7 @@ export class GeminiChatSession implements ChatSession {
 				stats: TurnStats;
 				interrupted: boolean;
 				timedOut: boolean;
+				ended: AbortController;
 				seeded: boolean;
 				silence?: ReturnType<typeof setTimeout>;
 				grace?: ReturnType<typeof setTimeout>;
@@ -166,11 +187,11 @@ export class GeminiChatSession implements ChatSession {
 	private readonly tools = new Map<string, {call: ToolCall; shown: boolean; done: boolean; startedAt: number}>();
 
 	constructor(private readonly opts: GeminiSessionOptions) {
-		this.mode = opts.mode === 'plan' || opts.mode === 'acceptEdits' ? opts.mode : 'default';
+		this.mode = opts.table || opts.mode === undefined || (opts.mode === 'auto' && !opts.auto) ? 'default' : opts.mode;
 		if (opts.resume !== undefined) this.sessionId = opts.resume;
 		this.wantedModel = opts.model;
 		this.seed = opts.seed;
-		if (opts.commandBridge && !opts.denyAll) {
+		if (opts.commandBridge && !opts.denyAll && !opts.table) {
 			this.consoleTools = createConsoleTools({
 				bridge: opts.commandBridge,
 				redact: opts.redact,
@@ -224,9 +245,12 @@ export class GeminiChatSession implements ChatSession {
 	}
 
 	private async launch(): Promise<void> {
-		const server = this.consoleTools
-			? await startConsoleServer({name: consoleServerName(), call: (name, args, signal) => this.consoleCall(name, args, signal), log: this.opts.log})
-			: undefined;
+		const {table} = this.opts;
+		const server = table
+			? await startConsoleServer({name: TABLE_SERVER, tools: table.tools, call: (name, args, signal) => this.tableCall(table, name, args, signal), log: this.opts.log})
+			: this.consoleTools
+				? await startConsoleServer({name: consoleServerName(), tools: consoleToolSpecs(), call: (name, args, signal) => this.consoleCall(name, args, signal), log: this.opts.log})
+				: undefined;
 		if (this.isClosed()) {
 			server?.close();
 			throw new Error('The chat is closed');
@@ -285,6 +309,7 @@ export class GeminiChatSession implements ChatSession {
 				this.sessionId = id;
 				if (this.seed !== undefined) this.opts.hooks?.forked?.(id);
 			}
+			if (table && server) await Promise.race([server.listed, new Promise<void>(r => setTimeout(r, TOOLS_WAIT_MS).unref())]);
 			this.model = readModel(result) ?? this.model;
 			this.modes = readModes(result);
 			this.modelChanged = false;
@@ -345,7 +370,9 @@ export class GeminiChatSession implements ChatSession {
 		const seeded = !plain && this.seed !== undefined;
 		if (seeded) blocks.unshift({type: 'text', text: this.seed!});
 		this.title ??= clampChars(text.replace(/\s+/g, ' ').trim(), 60) || undefined;
-		this.turn = {startedAt: this.now(), stats: new TurnStats(), interrupted: false, timedOut: false, seeded};
+		this.turn = {startedAt: this.now(), stats: new TurnStats(), interrupted: false, timedOut: false, seeded, ended: new AbortController()};
+		this.said = [...this.said, text].slice(-SAID_KEEP);
+		this.opts.table?.sent(text);
 		this.text = '';
 		this.thought = undefined;
 		this.tools.clear();
@@ -377,6 +404,7 @@ export class GeminiChatSession implements ChatSession {
 		const turn = this.turn;
 		if (!turn) return;
 		this.turn = undefined;
+		turn.ended.abort();
 		clearTimeout(turn.silence);
 		clearTimeout(turn.grace);
 		if (turn.timedOut) {
@@ -391,6 +419,8 @@ export class GeminiChatSession implements ChatSession {
 		for (const [id, t] of this.tools) {
 			if (t.shown && !t.done) this.ui({kind: 'tool-result', toolUseId: id, isError: true, text: 'Interrupted'});
 		}
+		for (const id of this.calling) this.ui({kind: 'tool-result', toolUseId: id, isError: true, text: 'Interrupted'});
+		this.calling.clear();
 		this.tools.clear();
 		this.console?.abort();
 		this.cancelPending('interrupted');
@@ -409,8 +439,8 @@ export class GeminiChatSession implements ChatSession {
 		if (!turn) return;
 		clearTimeout(turn.silence);
 		turn.silence = setTimeout(() => {
-			// It is the user or a console command that takes long, not the model.
-			if (this.pending.size > 0 || this.consoleCalls > 0) return this.armSilence();
+			// It is the user, a console command or an agent that takes long, not the model.
+			if (this.pending.size > 0 || this.busy > 0) return this.armSilence();
 			turn.timedOut = true;
 			this.opts.log.warn('turn timed out');
 			void this.interrupt();
@@ -422,6 +452,7 @@ export class GeminiChatSession implements ChatSession {
 		const turn = this.turn;
 		if (!turn || turn.grace) return;
 		turn.interrupted = true;
+		turn.ended.abort();
 		this.console?.abort();
 		this.cancelPending('interrupted');
 		if (this.sessionId && this.conn) this.conn.notify('session/cancel', {sessionId: this.sessionId});
@@ -436,8 +467,9 @@ export class GeminiChatSession implements ChatSession {
 	}
 
 	setMode(mode: ChatMode): void {
-		if (mode === 'auto') {
-			this.emit({type: 'mode', mode: this.mode, error: 'Gemini has no auto mode in yena'});
+		const refused = this.opts.table ? 'A module chat has no modes' : mode === 'auto' && !this.opts.auto ? 'Auto mode is not available in this chat' : undefined;
+		if (refused !== undefined) {
+			this.emit({type: 'mode', mode: this.mode, error: refused});
 			return;
 		}
 		const previous = this.mode;
@@ -484,28 +516,88 @@ export class GeminiChatSession implements ChatSession {
 
 	// --- yena's console
 
-	private async consoleCall(name: ConsoleTool, args: Record<string, unknown>, signal: AbortSignal): Promise<ToolResult> {
+	private async consoleCall(name: string, args: Record<string, unknown>, signal: AbortSignal): Promise<ToolResult> {
 		const turn = this.turn;
-		if (!turn || turn.interrupted || !this.consoleTools) return {content: [{type: 'text', text: 'The chat is not answering now.'}], isError: true};
+		if (!turn || turn.interrupted || !this.consoleTools || !isConsoleTool(name)) return {content: [{type: 'text', text: 'The chat is not answering now.'}], isError: true};
 		this.showConsoleCall(name, args);
-		this.consoleCalls++;
+		this.busy++;
 		try {
 			return await this.consoleTools.call(name, args, signal);
 		} finally {
-			this.consoleCalls--;
+			this.busy--;
 			if (this.turn) this.armSilence();
 		}
 	}
 
-	private confirmCommand(req: CommandConfirmRequest, signal: AbortSignal): Promise<boolean> {
-		if (signal.aborted || !this.turn || this.turn.interrupted) return Promise.resolve(false);
+	// --- the agents of a module chat
+
+	private async tableCall(table: Table, name: string, args: Record<string, unknown>, signal: AbortSignal): Promise<ToolResult> {
+		const turn = this.turn;
+		if (!turn || turn.interrupted) return {content: [{type: 'text', text: 'The chat is not answering now.'}], isError: true};
+		this.flushThought();
+		this.flushText(false);
+		this.busy++;
+		try {
+			return await table.call(name, args, AbortSignal.any([signal, turn.ended.signal]), event => {
+				// An ended turn has closed its calls already.
+				if (this.turn !== turn) return;
+				if (event.kind === 'tool-use') {
+					this.calling.add(event.toolUseId);
+					turn.stats.use(event.toolUseId, event.name, isRecord(event.input) ? event.input : {});
+				} else if (event.kind === 'tool-result') {
+					this.calling.delete(event.toolUseId);
+					turn.stats.result(event.toolUseId, event.isError);
+				}
+				this.ui(event);
+			});
+		} finally {
+			this.busy--;
+			if (this.turn) this.armSilence();
+		}
+	}
+
+	// --- auto mode
+
+	// Undefined when the action may run; otherwise why the user is asked.
+	private async autoAsks(action: {tool: string; input: Record<string, unknown>}): Promise<string | undefined> {
+		const turn = this.turn;
+		const auto = this.opts.auto;
+		if (!turn || !auto) return NOT_CHECKED;
+		this.busy++;
+		try {
+			const verdict = await auto.judge.judge({...action, cwd: this.opts.cwd}, this.said, turn.ended.signal);
+			// The mode can change while the check runs.
+			if (verdict.allow && this.mode === 'auto' && this.turn === turn && !turn.interrupted) return undefined;
+			if (verdict.reason === NOT_CHECKED && !this.autoFailed && this.turn === turn && !turn.interrupted) {
+				this.autoFailed = true;
+				this.emit({type: 'mode', mode: this.mode, error: 'Auto mode cannot check actions now, so yena asks you'});
+			}
+			return verdict.reason || 'auto mode was not sure';
+		} finally {
+			this.busy--;
+			if (this.turn) this.armSilence();
+		}
+	}
+
+	private async confirmCommand(req: CommandConfirmRequest, signal: AbortSignal): Promise<boolean> {
+		const stopped = (): boolean => signal.aborted || !this.turn || this.turn.interrupted;
+		if (stopped()) return false;
 		const key = commandKey(req);
 		// A question from a running command is always put to the user.
 		const question = req.question;
 		const alwaysOk = question === undefined && this.mode !== 'plan' && !neverAlways(key);
 		if (alwaysOk && this.approved.has(key)) {
 			this.emit({type: 'audit', entry: {outcome: 'always-allowed', toolName: 'Command', summary: clampChars(req.line, 200)}});
-			return Promise.resolve(true);
+			return true;
+		}
+		let unsure: string | undefined;
+		if (this.mode === 'auto' && question === undefined && !neverAlways(key)) {
+			unsure = await this.autoAsks({tool: 'yena console command', input: {command: req.line}});
+			if (stopped()) return false;
+			if (unsure === undefined) {
+				this.emit({type: 'audit', entry: {outcome: 'auto-accepted', toolName: 'Command', summary: clampChars(req.line, 200)}});
+				return true;
+			}
 		}
 		const seq = ++this.seq;
 		const request: ToolRequest = {
@@ -515,7 +607,7 @@ export class GeminiChatSession implements ChatSession {
 			toolName: 'Command',
 			input: {command: req.line, ...(question !== undefined && {question})},
 			cwd: this.opts.cwd,
-			highlights: [],
+			highlights: whyAsked(unsure),
 			defaultToNo: false,
 			always: alwaysOk ? {label: `Yes, always for "${sanitizeText(key, 120)}"`} : false,
 			oversize: false,
@@ -566,6 +658,7 @@ export class GeminiChatSession implements ChatSession {
 		this.conn?.end();
 		this.sessionId = undefined;
 		this.approved.clear();
+		this.said = [];
 		this.seed = undefined;
 		this.model = undefined;
 		this.title = undefined;
@@ -577,6 +670,8 @@ export class GeminiChatSession implements ChatSession {
 		if (this.state === 'closed') return;
 		if (this.turn) this.endTurn('interrupted', undefined);
 		this.setState('closed');
+		this.opts.table?.close();
+		this.opts.auto?.judge.close();
 		if (this.proc) this.stop(this.proc);
 		this.conn?.end();
 	}
@@ -591,21 +686,7 @@ export class GeminiChatSession implements ChatSession {
 	}
 
 	private stop(proc: AgentProcess): void {
-		try {
-			proc.stdin.end();
-			proc.kill('SIGTERM');
-		} catch {
-			return;
-		}
-		const killer = setTimeout(() => {
-			try {
-				proc.kill('SIGKILL');
-			} catch {
-				// already gone
-			}
-		}, KILL_GRACE_MS);
-		killer.unref?.();
-		proc.once('exit', () => clearTimeout(killer));
+		stopProcess(proc);
 	}
 
 	// --- agent to client
@@ -682,7 +763,8 @@ export class GeminiChatSession implements ChatSession {
 	}
 
 	private onToolCall(update: Record<string, unknown>): void {
-		if (!this.turn) return;
+		// The calls of a module chat are shown by its table, as calls of agents.
+		if (!this.turn || this.opts.table) return;
 		const id = str(update['toolCallId']);
 		if (id === undefined) return;
 		const known = this.tools.get(id);
@@ -754,6 +836,8 @@ export class GeminiChatSession implements ChatSession {
 		const allowAlways = options.find(o => o.kind === 'allow_always');
 		const reject = options.find(o => o.kind === 'reject_once')?.optionId ?? options.find(o => o.kind === 'reject_always')?.optionId;
 		const request = this.toolRequest(call, allowAlways?.name);
+		// The policy file lets the table's own tools through; nothing else has a place in a module chat.
+		if (this.opts.table) return reject ? selected(reject) : cancelled;
 		const summary = clampChars(String(request.input['command'] ?? request.path ?? request.input['__mcpTool'] ?? ''), 200);
 		if (this.opts.denyAll) {
 			this.emit({type: 'audit', entry: {outcome: 'denied-by-policy', toolName: request.toolName, summary}});
@@ -768,6 +852,17 @@ export class GeminiChatSession implements ChatSession {
 		) {
 			this.emit({type: 'audit', entry: {outcome: 'auto-accepted', toolName: request.toolName, summary}});
 			return selected(allowOnce);
+		}
+		if (this.mode === 'auto' && allowOnce && this.opts.auto?.userDecides(request) === false) {
+			const turn = this.turn;
+			const edit = (request.toolName === 'Edit' || request.toolName === 'Write') && request.path !== undefined && this.opts.editable?.(request.path) === true;
+			const unsure = edit ? undefined : await this.autoAsks({tool: request.toolName, input: request.input});
+			if (this.turn !== turn || turn.interrupted) return cancelled;
+			if (unsure === undefined) {
+				this.emit({type: 'audit', entry: {outcome: 'auto-accepted', toolName: request.toolName, summary}});
+				return selected(allowOnce);
+			}
+			request.highlights = whyAsked(unsure);
 		}
 		return new Promise(resolve => {
 			this.ask(request, d => {

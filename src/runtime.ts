@@ -8,7 +8,7 @@ import type {Logger} from '../../../src/api.js';
 import {hubDirFor} from './deps/md.js';
 import {loadProjectAccess, type ProjectAccessReader} from './deps/project.js';
 import type {RulesPolicy} from './deps/rules.js';
-import {bwrapArgs, isInside, policyToml, settingsJson, type PolicyInput} from './policy.js';
+import {bwrapArgs, closedToml, isInside, policyToml, settingsJson, type PolicyInput} from './policy.js';
 import type {AgentProcess} from './session.js';
 
 export const MODULE_DIR = fileURLToPath(new URL('..', import.meta.url));
@@ -29,6 +29,10 @@ export type Paths = {
 	policyDir: string;
 	stateFile: string;
 	historyDir: string;
+	// The folder of module chats: empty, so no project instructions or config reach them.
+	tableDir: string;
+	// The folder of the second Geminis beside a chat; their conversations are thrown away.
+	asideDir: string;
 };
 
 export function resolvePaths(dataDir: string, moduleDir = MODULE_DIR): Paths {
@@ -46,6 +50,8 @@ export function resolvePaths(dataDir: string, moduleDir = MODULE_DIR): Paths {
 		policyDir: path.join(dataDir, 'policy'),
 		stateFile: path.join(dataDir, 'state.json'),
 		historyDir: path.join(dataDir, 'history'),
+		tableDir: path.join(dataDir, 'table'),
+		asideDir: path.join(dataDir, 'aside'),
 	};
 }
 
@@ -142,13 +148,35 @@ const writePrivate = (file: string, text: string): void => {
 // Writes gemini's settings and yena's policy; done before every start, so a change of the isolated projects or the
 // rules files reaches the next start.
 export function writeGeminiConfig(paths: Paths, policyDir: string, input: PolicyInput, server?: string): void {
+	writeConfig(paths, policyDir, policyToml(input, server));
+}
+
+// For a gemini with a system prompt of its own and only the named tools; returns the file GEMINI_SYSTEM_MD names.
+export function writeVoiceConfig(paths: Paths, policyDir: string, system: string, tools: string[] = []): string {
+	writeConfig(paths, policyDir, closedToml(tools));
+	const file = path.join(policyDir, 'system.md');
+	// Gemini fills in \${...} in this file.
+	writePrivate(file, system.replaceAll('${', '$ {'));
+	return file;
+}
+
+function writeConfig(paths: Paths, policyDir: string, policy: string): void {
 	ensurePrivateDir(paths.home);
 	ensurePrivateDir(paths.geminiHome);
 	ensurePrivateDir(paths.policyDir);
 	ensurePrivateDir(policyDir);
 	writePrivate(paths.settingsFile, settingsJson());
-	writePrivate(path.join(policyDir, 'yena.toml'), policyToml(input, server));
+	writePrivate(path.join(policyDir, 'yena.toml'), policy);
 }
+
+// Gemini keeps every conversation under the name of the folder it ran in.
+export function forgetAsides(paths: Paths): void {
+	const name = path.basename(paths.asideDir);
+	for (const kind of ['tmp', 'history']) rmSync(path.join(paths.geminiHome, kind, name), {recursive: true, force: true});
+}
+
+// The model for each strength a module chat asks for, by gemini's own names of the current ones.
+export const TIER_MODEL = {light: 'flash-lite', standard: 'flash', strong: 'pro', max: 'pro'} as const;
 
 // Every chat has a policy folder of its own: chats run side by side, a read-only one among them.
 export const chatPolicyDir = (paths: Paths): string => path.join(paths.policyDir, randomBytes(6).toString('hex'));
@@ -175,7 +203,8 @@ export function sweepPolicies(paths: Paths, now = Date.now()): void {
 	}
 }
 
-export const editableIn = (roots: readonly string[]) => (p: string): boolean => isInside(p, roots);
+// Inside a writable folder, unless a rules file asks before that path is written.
+export const editableIn = (roots: readonly string[], ask: readonly string[] = []) => (p: string): boolean => isInside(p, roots) && !isInside(p, ask);
 
 // include: folders added to gemini's workspace (its file tools refuse paths outside it), the isolated projects.
 export type SpawnSpec = {script: string; cwd: string; env: NodeJS.ProcessEnv; policyDir: string; include?: string[]; model?: string; sandbox?: string[]};

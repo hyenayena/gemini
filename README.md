@@ -2,7 +2,7 @@
 
 Gemini CLI integration for yena: the chat provider `gemini` (label `Gemini CLI`). It drives Google's official, unmodified `gemini` CLI (npm `@google/gemini-cli`) over the Agent Client Protocol (`gemini --acp`, JSON-RPC on stdin and stdout), the way Google documents it for IDE and tool integrations. It never calls the Gemini API itself.
 
-It is a yena plugin (`runtime: "node"`, `entry: src/index.ts`, `install: bin/install`, version 0.1.4). It depends on core (the console tools' texts), chat `^0.7.54` (the contract and `registerChatProvider`) and md; rules (`^0.2.0`, what the chat may touch), account (`^0.9.4`, the `gemini-key` kind) and project are optional and loaded at runtime. Without rules the chat only talks: one admin rule refuses every tool, no shell, sandbox or extra folders, and the chat says so. It loads no UI: the views are chat's.
+It is a yena plugin (`runtime: "node"`, `entry: src/index.ts`, `install: bin/install`, version 0.1.5). It depends on core (the console tools' texts), chat `^0.7.54` (the contract and `registerChatProvider`) and md; rules (`^0.2.0`, what the chat may touch), account (`^0.9.4`, the `gemini-key` kind) and project are optional and loaded at runtime. Without rules the chat only talks: one admin rule refuses every tool, no shell, sandbox or extra folders, and the chat says so. It loads no UI: the views are chat's.
 
 ## Use
 
@@ -36,6 +36,7 @@ gemini gets a small environment of its own (`PATH`, locale, `TZ`, proxies, `HOME
 Permission prompts come over ACP (`session/request_permission`) and are shown by chat's prompt. Allow picks gemini's `allow_once` option (`proceed_once`) and "always" its `allow_always` (`proceed_always`, for the session); deny picks `reject_once` (`cancel`). A cancel, an interrupt or a closed chat answers `cancelled`. yena keeps gemini in its `default` mode (its `autoEdit` mode skips the policy for edits): in `acceptEdits` mode yena itself accepts an edit inside a writable folder. `ask` and a run that shows no prompts refuse every request (`denied-by-policy`). Requests the client did not offer (`fs/*`, `terminal/*`) are answered "method not found".
 
 Residual risks:
+- In auto mode a model decides what runs without a question, and it can be wrong or misled by text in the action.
 - With the sandbox off, the shell runs directly in the container, through the prompts: an allowed command can read or write anything the container can. The path rules match text, so a command that builds a denied path (`cd /data; cat acc*`) or a symlink inside a project passes them; the sandbox closes both.
 - Gemini's read-only file tools (`read_file`, `glob`, `grep_search`, `list_directory`, `read_many_files`) run without a prompt inside its workspace (yena's checkout and the isolated projects): a directory search can show a deny-read file that is not named in the call (gemini skips `.gitignore`d files by default). The sandbox masks existing deny-read files.
 - A `.gemini/` folder in the checkout (project settings, `GEMINI.md`, commands, skills) is read by gemini as project configuration.
@@ -58,13 +59,16 @@ Mapping:
   - Thoughts (`**subject**` and description) become `thinking` and `thinking-text`.
   - Tool calls show under Claude Code's names (`Bash` from the command title, `Read`, `Edit` and `Write` from the diff, `Grep`, `WebFetch`, `src/map.ts`), so the chat draws them as file cards and command boxes.
   - Plans, `usage_update` and `available_commands_update` feed the plan widget, the context meter and the command hints.
-- **Modes.** Plan mode is gemini's `plan` session mode; there is no auto mode.
+- **Modes.** Plan mode is gemini's `plan` session mode; in a chat without tools and in a module chat there is no auto mode.
+- **Auto mode** (`src/auto.ts`). Every action that would ask you goes first to a second gemini, which has no tools: it gets your last six messages and the action, and answers `allow` or `ask`. Only a clear `allow` runs; a refusal, an error, a timeout (60 s) or an action over 16,000 characters is asked, with the reason shown. It never refuses by itself. Edits inside a writable folder run without the check, as in `acceptEdits`; the `.yenarules` ask paths and the console commands that are asked every time always go to you. The policy above holds as in every mode. It runs on `flash`, so each check costs one short request. Gemini's own check (Conseca) is not used: on an error it lets the action run.
 - **Interrupt.** It sends `session/cancel`; when gemini does not end the prompt within 8 s it is stopped, and the next message loads the session again.
 - **Timeout.** A turn times out after 10 minutes of silence; waiting for the user's answer or for a console command does not count.
 - **Fork and rewind.** Gemini cannot copy a session over ACP, so a fork is a new session whose first message carries the conversation so far as text (`src/seed.ts`, the last 200,000 characters; tool calls are not in it). A rewind carries it up to the chosen message. Files are not restored. A fork nobody wrote in is not listed.
 - **Model.** `gemini model <model>` also reaches the open chats (`session/set_model`): at once, or with the next message while a chat answers.
 
-Chats run side by side: at most 8 open and 4 at work, each with its own CLI process. `chat ask` runs beside them, but does not continue a chat that is open. They run in yena's process (its service holds them for the windows); there is no background runner of the module's own and no module profiles.
+Chats run side by side: at most 8 open and 4 at work, each with its own CLI process. `chat ask` runs beside them, but does not continue a chat that is open. They run in yena's process (its service holds them for the windows); there is no background runner of the module's own.
+
+**Module chats** (chat profiles, for example `clan`; `src/table.ts`, `src/aside.ts`). The chat's gemini is the moderator: gemini's own system prompt is replaced by the profile's (`GEMINI_SYSTEM_MD`) and the admin policy denies every other tool, `Agent` and `SendMessage` of a small MCP server of yena's (`yenatable`). Each character is another gemini process started the same way, with no tools, on the model of its tier: `flash-lite` for light, `flash` for standard, `pro` for strong and max; it remembers the conversation while the chat is open, stops after the profile's idle time and loads it again when called. The limit of calls per message, one call per character and what a character is told hold in the server, not in the prompt. A profile that needs any other tool is refused. `chat continue` does not go back to a module chat; after a resume the moderator remembers the conversation and the characters start anew.
 
 yena keeps its own record of the chats in `<dataDir>/history/<session>.jsonl` (messages, titles) and `state.json` (`{v: 1, lastSessionId, chatModel, lastModel, sandbox}`); gemini keeps its sessions in `home/.gemini/tmp/`.
 

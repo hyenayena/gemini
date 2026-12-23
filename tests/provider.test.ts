@@ -6,10 +6,10 @@ import {test} from 'node:test';
 import type {CredentialAccount, Credentials} from '../../../src/api.js';
 import {createGeminiProvider, createHub, MAX_OPEN, MAX_WORKING} from '../src/provider.js';
 import {resolvePaths, type SpawnSpec} from '../src/runtime.js';
-import type {OpenedChat} from '../src/deps/chat.js';
+import type {ChatProfile, OpenedChat, UiEvent} from '../src/deps/chat.js';
 import {Store} from '../src/store.js';
 import {createGeminiCommand} from '../src/commands.js';
-import {FakeAgent, fakeBridge, noopLog, tick} from './helpers.js';
+import {FakeAgent, fakeBridge, mcp, noopLog, tick} from './helpers.js';
 
 const KEY = 'AIza' + 'K3y_'.repeat(9);
 
@@ -331,4 +331,81 @@ test('a fork nobody wrote in is told the conversation again when it is opened la
 		c.close();
 		await c.flush();
 	}
+});
+
+// A module's profile, as `clan` gives it.
+const clan: ChatProfile = {
+	id: 'clan',
+	owner: 'clan',
+	appendSystemPrompt: 'You are the moderator',
+	mainTools: ['Agent', 'SendMessage'],
+	agents: {skeptic: {label: 'Skeptic', description: 'doubts', prompt: 'You doubt everything', tone: 'blue'}},
+};
+
+test('a module chat: the moderator has the prompt of the profile and only its agents, each a gemini with no tools', async () => {
+	const {provider, paths, agents, spawns, policies, store} = setup({key: true});
+	const opened = (await provider.open({origin: 'user', fresh: true, profile: clan}, {...io, commandBridge: fakeBridge(() => ({status: 'ok', output: ''}))}))!;
+	const made = agents[0]!.received.find(m => m.method === 'session/new')!.params;
+	assert.equal(made.cwd, paths.tableDir);
+	assert.deepEqual(made.mcpServers.map((s: {name: string}) => s.name), ['yenatable'], 'not the console of yena');
+	assert.match(readFileSync(spawns[0]!.env['GEMINI_SYSTEM_MD']!, 'utf8'), /^You are the moderator[\s\S]*mcp_yenatable_Agent/);
+	const rules = policies[0]!;
+	assert.match(rules, /mcp_yenatable_Agent/);
+	assert.match(rules, /toolName = "\*"/);
+	assert.equal(store.read().lastSessionId, undefined, '`chat continue` does not open a module chat');
+
+	const events: UiEvent[] = [];
+	opened.session.subscribe(e => e.type === 'ui' && events.push(e.event));
+	agents[0]!.handlers['session/prompt'] = (_p, msg) => {
+		void mcp(made.mcpServers[0], 'tools/call', {name: 'Agent', arguments: {subagent_type: 'skeptic', prompt: 'is it so?'}}).then(r => {
+			agents[0]!.update({sessionUpdate: 'agent_message_chunk', content: {type: 'text', text: `it said ${r.result.content[0].text}`}});
+			agents[0]!.reply(msg.id!, {stopReason: 'end_turn'});
+		});
+		return undefined;
+	};
+	opened.session.send('hello');
+	while (!events.some(e => e.kind === 'result')) await tick(2);
+	const voice = agents[1]!.received.find(m => m.method === 'session/new')!.params;
+	assert.deepEqual(voice, {cwd: paths.asideDir, mcpServers: []});
+	assert.equal(readFileSync(spawns[1]!.env['GEMINI_SYSTEM_MD']!, 'utf8').trim(), 'You doubt everything');
+	assert.equal(spawns[1]!.model, 'flash-lite');
+	assert.doesNotMatch(policies[1]!, /decision = "allow"/);
+	assert.match(policies[1]!, /toolName = "\*"/);
+	assert.ok(events.some(e => e.kind === 'text' && e.text === 'it said answer to is it so?'));
+	assert.deepEqual(events.filter(e => e.kind === 'tool-use').map(e => e.kind === 'tool-use' && e.name), ['Agent']);
+	opened.session.setMode('auto');
+	assert.equal(opened.session.mode, 'default');
+	const dirs = spawns.map(s => s.policyDir);
+	opened.close();
+	await opened.flush();
+	assert.ok(agents[1]!.killed.length > 0, 'the agents stop with the chat');
+	assert.deepEqual(dirs.filter(d => existsSync(d)), []);
+	await assert.rejects(provider.open({origin: 'user', fresh: true, profile: {...clan, mainTools: ['Bash']}}, io), /not Bash/);
+});
+
+test('auto mode asks a second gemini that has no tools', async () => {
+	const {provider, paths, agents, spawns, policies} = setup({key: true});
+	const opened = (await provider.open({origin: 'user', fresh: true, mode: 'auto'}, io))!;
+	assert.equal(opened.session.mode, 'auto');
+	let outcome: unknown;
+	agents[0]!.handlers['session/prompt'] = (_p, msg) => {
+		void agents[0]!
+			.ask('session/request_permission', {sessionId: 'sess-1', toolCall: {toolCallId: 'r', title: 'ls', kind: 'execute', rawInput: {command: 'ls'}}, options: [{optionId: 'y', name: 'Allow', kind: 'allow_once'}, {optionId: 'n', name: 'Reject', kind: 'reject_once'}]})
+			.then(r => {
+				outcome = r.result.outcome;
+				agents[0]!.reply(msg.id!, {stopReason: 'end_turn'});
+			});
+		return undefined;
+	};
+	opened.session.send('list');
+	// The stand-in answers with something that is no verdict, so the user is asked.
+	while (opened.session.pendingPermissions.length === 0) await tick(2);
+	assert.equal(agents[1]!.received.find(m => m.method === 'session/new')!.params.cwd, paths.asideDir);
+	assert.match(readFileSync(spawns[1]!.env['GEMINI_SYSTEM_MD']!, 'utf8'), /safety check/);
+	assert.doesNotMatch(policies[1]!, /decision = "allow"/);
+	opened.session.answerPermission(opened.session.pendingPermissions[0]!.id, {kind: 'allow'});
+	while (outcome === undefined) await tick(2);
+	assert.deepEqual(outcome, {outcome: 'selected', optionId: 'y'});
+	opened.close();
+	await opened.flush();
 });

@@ -77,7 +77,7 @@ export function consoleToolOf(call: ToolCall, server: string | undefined): Conso
 	return server === undefined ? undefined : CONSOLE_TOOLS.find(t => call.id.startsWith(`${consoleToolName(server, t)}__`));
 }
 
-export const consoleToolName = (server: string, tool: ConsoleTool): string => `mcp_${server}_${tool}`;
+export const consoleToolName = (server: string, tool: string): string => `mcp_${server}_${tool}`;
 
 // The chat draws Claude Code's tool names (file cards for Edit and Write, folded reads, the command box), so gemini's
 // calls are shown under the closest of them; the rest keep their title.

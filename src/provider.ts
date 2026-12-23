@@ -7,16 +7,22 @@ import {
 	makeScrub,
 	type AskEnv,
 	type ChatEvent,
+	type ChatProfile,
 	type ChatProvider,
 	type OpenedChat,
 	type OpenEnv,
 	type OpenRequest,
 	type Origin,
 } from './deps/chat.js';
+import {Aside} from './aside.js';
+import {createJudge, JUDGE_TIMEOUT_MS, judgePrompt} from './auto.js';
+import {consoleToolName} from './map.js';
 import {
 	buildEnv,
 	chatPolicyDir,
 	editableIn,
+	ensurePrivateDir,
+	forgetAsides,
 	gatherPolicy,
 	isInstalled,
 	removePolicy,
@@ -25,16 +31,19 @@ import {
 	sandboxProblem,
 	spawnAgent,
 	sweepPolicies,
+	TIER_MODEL,
 	withProjects,
 	writeGeminiConfig,
+	writeVoiceConfig,
 	type Paths,
 	type SpawnSpec,
 } from './runtime.js';
-import {presentDirs} from './policy.js';
+import {presentDirs, userDecides} from './policy.js';
 import {loadRulesPolicy, NO_RULES_NOTICE, type RulesPolicy} from './deps/rules.js';
 import {GeminiChatSession, type AgentProcess, type Launch} from './session.js';
 import {seedText} from './seed.js';
 import {isModelId, NOT_IN_RECORD, Store} from './store.js';
+import {checkTools, createTable, TABLE_TOOLS} from './table.js';
 
 export type ProviderDeps = {
 	paths: Paths;
@@ -67,6 +76,8 @@ export const openSessions = (hub: Hub): GeminiChatSession[] => [...hub.open.keys
 
 const ASK_THERE = 'That chat is open; ask there, or start a new one';
 const ASK_TIMEOUT_MS = 5 * 60 * 1000;
+const ASIDE_IDLE_MS = 10 * 60 * 1000;
+const AGENT_TIMEOUT_MS = 3 * 60 * 1000;
 // The chat a new one copies: all of it, or up to and with prompt `until`; `seed` tells it to gemini.
 type ForkFrom = {source: string; until?: string; seed: string};
 
@@ -115,7 +126,7 @@ export function createGeminiProvider(deps: ProviderDeps, hub: Hub): ChatProvider
 		return {on: false, shell: false};
 	};
 
-	const makeSession = async (apiKey: ApiKey, opts: {resume?: string; model?: string; mode?: OpenRequest['mode']; readOnly?: boolean; record: boolean; notice: (text: string) => void; bridge?: CommandBridge; from?: ForkFrom}) => {
+	const makeSession = async (apiKey: ApiKey, opts: {resume?: string; model?: string; mode?: OpenRequest['mode']; readOnly?: boolean; record: boolean; notice: (text: string) => void; bridge?: CommandBridge; from?: ForkFrom; profile?: ChatProfile}) => {
 		const rules = await (deps.rules ?? loadRulesPolicy)();
 		if (!rules) {
 			log.warn('rules module missing: tools off');
@@ -128,7 +139,32 @@ export function createGeminiProvider(deps: ProviderDeps, hub: Hub): ChatProvider
 		const spawn = deps.spawn ?? spawnAgent;
 		sweepPolicies(paths);
 		const policyDir = chatPolicyDir(paths);
+		const {profile} = opts;
+		const cwd = profile ? paths.tableDir : paths.projectDir;
+		if (profile) ensurePrivateDir(paths.tableDir);
+		const voiceDirs: string[] = [];
+		// A second Gemini beside this chat, with no tools; it needs no sandbox, for it runs nothing.
+		const aside = (system: string, model: string, o: {remembers: boolean; idleMs: number; timeoutMs: number}): Aside => {
+			const dir = chatPolicyDir(paths);
+			voiceDirs.push(dir);
+			return new Aside({
+				...o,
+				spawn: () => {
+					ensurePrivateDir(paths.asideDir);
+					return spawn({script: paths.script, cwd: paths.asideDir, env: {...env, GEMINI_SYSTEM_MD: writeVoiceConfig(paths, dir, system)}, policyDir: dir, model});
+				},
+				auth: {methodId: 'gemini-api-key', _meta: {'api-key': apiKey.value}},
+				session: {cwd: paths.asideDir, mcpServers: []},
+				redact,
+				log,
+			});
+		};
 		const start = (launch: Launch): AgentProcess => {
+			if (profile) {
+				const tools = policy.toolsOff || launch.server === undefined ? [] : TABLE_TOOLS.map(t => consoleToolName(launch.server!, t));
+				const system = `${profile.appendSystemPrompt}${tools.length > 0 ? `\n\nHere the tool Agent is called ${tools[0]} and the tool SendMessage is called ${tools[1]}.` : ''}`;
+				return spawn({script: paths.script, cwd, env: {...env, GEMINI_SYSTEM_MD: writeVoiceConfig(paths, policyDir, system, tools)}, policyDir, ...(launch.model !== undefined && {model: launch.model})});
+			}
 			writeGeminiConfig(paths, policyDir, policy, launch.server);
 			const spec: SpawnSpec = {
 				script: paths.script,
@@ -144,13 +180,37 @@ export function createGeminiProvider(deps: ProviderDeps, hub: Hub): ChatProvider
 		const record = opts.record;
 		const session = new GeminiChatSession({
 			spawn: start,
-			cwd: paths.projectDir,
+			cwd,
 			apiKey: apiKey.value,
+			...(profile
+				? {
+						table: createTable({
+							profile,
+							voice: name =>
+								aside(profile.agents[name]!.prompt, TIER_MODEL[profile.agents[name]!.tier ?? 'light'], {remembers: true, idleMs: profile.keepAliveMs ?? ASIDE_IDLE_MS, timeoutMs: AGENT_TIMEOUT_MS}),
+							redact,
+							log,
+						}),
+					}
+				: !opts.readOnly &&
+					!policy.toolsOff && {
+						auto: {
+							judge: createJudge({
+								voice: aside(
+									judgePrompt({projectDir: cwd, writable: policy.readOnlyChat ? [] : policy.writable, ask: [...policy.askRead, ...policy.askWrite], sandboxed: sandbox.on}),
+									TIER_MODEL.standard,
+									{remembers: false, idleMs: ASIDE_IDLE_MS, timeoutMs: JUDGE_TIMEOUT_MS},
+								),
+								log,
+							}),
+							userDecides: userDecides(policy, cwd),
+						},
+					}),
 			...(opts.resume && {resume: opts.resume}),
 			...(opts.mode && {mode: opts.mode}),
 			redact,
 			log,
-			editable: editableIn(policy.readOnlyChat ? [] : policy.writable),
+			editable: editableIn(policy.readOnlyChat ? [] : policy.writable, policy.askWrite),
 			...((opts.readOnly || policy.toolsOff) && {denyAll: true}),
 			...(opts.model && {model: opts.model}),
 			...(opts.bridge && {commandBridge: opts.bridge}),
@@ -159,7 +219,8 @@ export function createGeminiProvider(deps: ProviderDeps, hub: Hub): ChatProvider
 			hooks: {
 				forked: id => opts.from && store.fork(opts.from.source, id, opts.from.until),
 				session: (id, model) => {
-					if (!record) return;
+					// `chat continue` goes back to the last ordinary chat.
+					if (!record || profile) return;
 					store.update({lastSessionId: id, ...(model && isModelId(model) && {lastModel: model})});
 				},
 				user: (id, text) => record && store.user(id, text, randomUUID()),
@@ -167,7 +228,7 @@ export function createGeminiProvider(deps: ProviderDeps, hub: Hub): ChatProvider
 				turnEnd: (id, outcome) => record && store.end(id, outcome),
 			},
 		});
-		return {session, sandboxed: sandbox.on, cleanup: () => removePolicy(policyDir)};
+		return {session, sandboxed: sandbox.on, cleanup: () => [policyDir, ...voiceDirs].forEach(removePolicy)};
 	};
 
 	const runAsk = async (text: string, fresh: boolean, interactive: boolean, io: AskEnv): Promise<void> => {
@@ -223,7 +284,8 @@ export function createGeminiProvider(deps: ProviderDeps, hub: Hub): ChatProvider
 	const provider: ChatProvider = {
 		id: 'gemini',
 		label: 'Gemini CLI',
-		modes: ['default', 'acceptEdits', 'plan'],
+		modes: ['default', 'acceptEdits', 'plan', 'auto'],
+		profiles: true,
 		redact,
 
 		admit: async () => {
@@ -238,22 +300,25 @@ export function createGeminiProvider(deps: ProviderDeps, hub: Hub): ChatProvider
 
 		open: async (req: OpenRequest, io: OpenEnv): Promise<OpenedChat | undefined> => {
 			if (hub.asking) throw new Error('An ask is already running');
-			if (req.profile) throw new Error('Gemini does not run module chats yet');
+			const {profile} = req;
+			if (profile) checkTools(profile);
 			const interactive = interactiveOrigin(req.origin);
 			if (req.resume && !interactive) throw new Error('A chat of yours cannot be resumed by an unattended run');
 			const apiKey = await key();
 			const state = store.read();
 			// Unattended runs start fresh and are not recorded: the session list is the user's.
-			const resume = interactive ? (req.resume ?? (req.fresh ? undefined : state.lastSessionId)) : undefined;
-			const model = req.model ?? state.chatModel;
+			const resume = interactive ? (req.resume ?? (req.fresh || profile ? undefined : state.lastSessionId)) : undefined;
+			const model = req.model ?? (profile?.mainTier ? TIER_MODEL[profile.mainTier] : state.chatModel);
 			const forking = resume !== undefined && (req.fork === true || store.unsent(resume));
 			if (openSessions(hub).length + hub.opening.size >= MAX_OPEN) throw new Error(`${MAX_OPEN} chats are open here, the most at once; end one first`);
 			if (!forking && isOpen(resume)) throw new Error('This chat is already open');
 			const opening = {...(resume && !forking && {resume})};
+			if (openSessions(hub).length + hub.opening.size === 0) forgetAsides(paths);
 			hub.opening.add(opening);
 			let made: Awaited<ReturnType<typeof makeSession>> | undefined;
 			try {
 				made = await makeSession(apiKey, {
+					...(profile && {profile}),
 					...(forking ? {from: forkFrom(resume, req.fork ? req.resumeAt : undefined)} : resume && {resume}),
 					...(model && {model}),
 					...(req.mode && {mode: req.mode}),
@@ -271,7 +336,7 @@ export function createGeminiProvider(deps: ProviderDeps, hub: Hub): ChatProvider
 			const {session, sandboxed, cleanup} = made;
 			if (resume) session.title = store.title(session.sessionId ?? resume);
 			hub.open.set(session, {startedAt: Date.now()});
-			log.info('chat opened', {resumed: resume !== undefined, forked: forking, interactive, sandboxed});
+			log.info('chat opened', {...(profile && {profile: profile.id}), resumed: resume !== undefined, forked: forking, interactive, sandboxed});
 			return {
 				session,
 				scrub,
