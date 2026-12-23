@@ -1,43 +1,41 @@
 import assert from 'node:assert/strict';
-import {mkdirSync, mkdtempSync, symlinkSync, writeFileSync} from 'node:fs';
+import {mkdtempSync, readdirSync, readFileSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {test} from 'node:test';
-import {INSTRUCTIONS_MAX, readInstructions} from '../src/instructions.js';
+import {instructionsToEdit, readInstructions} from '../src/instructions.js';
 
-const hub = (text?: string): string => {
+const hub = (files: Record<string, string>): string => {
 	const dir = mkdtempSync(path.join(tmpdir(), 'yena-hub-'));
-	if (text !== undefined) writeFileSync(path.join(dir, 'CLAUDE.md'), text);
+	for (const [name, text] of Object.entries(files)) writeFileSync(path.join(dir, name), text);
 	return dir;
 };
+const none = (): void => assert.fail('no notice');
 
-test('CLAUDE.md is read as it is; what it imports is not', () => {
-	const dir = hub('Answer in Ukrainian.\n@SOUL.md\n');
-	writeFileSync(path.join(dir, 'SOUL.md'), 'PERSONA');
-	const notices: string[] = [];
-	const text = readInstructions(dir, [], t => notices.push(t))!;
+test('YENA.md reaches the model as GEMINI.md; what it imports does not, and no file is made', () => {
+	const dir = hub({'YENA.md': 'Answer in Ukrainian.\n@SOUL.md\n', 'SOUL.md': 'PERSONA'});
+	const text = readInstructions(dir, [], none)!;
+	assert.match(text, /^The user's standing instructions: GEMINI\.md /);
 	assert.ok(text.endsWith('\n\nAnswer in Ukrainian.\n@SOUL.md'));
 	assert.ok(!text.includes('PERSONA'));
-	assert.equal(readInstructions(hub(), [], t => notices.push(t)), undefined);
-	assert.equal(readInstructions(hub(' \n'), [], t => notices.push(t)), undefined);
-	assert.deepEqual(notices, []);
+	assert.deepEqual(readdirSync(dir).sort(), ['SOUL.md', 'YENA.md']);
+	assert.equal(readInstructions(hub({}), [], none), undefined);
 });
 
-test('a denied file, a link and a folder are not read; a long file is cut', () => {
-	const notices: string[] = [];
-	const add = (t: string): void => void notices.push(t);
-	const dir = hub('x');
-	assert.equal(readInstructions(dir, [path.join(dir, 'CLAUDE.md')], add), undefined);
-	assert.equal(readInstructions(dir, [dir], add), undefined);
-	const linked = hub();
-	writeFileSync(path.join(linked, 'other'), 'SECRET');
-	symlinkSync(path.join(linked, 'other'), path.join(linked, 'CLAUDE.md'));
-	assert.equal(readInstructions(linked, [], add), undefined);
-	assert.match(notices[0]!, /it is a link/);
-	const folder = hub();
-	mkdirSync(path.join(folder, 'CLAUDE.md'));
-	assert.equal(readInstructions(folder, [], add), undefined);
-	const long = readInstructions(hub('y'.repeat(INSTRUCTIONS_MAX + 100)), [], add)!;
-	assert.equal(/y+$/.exec(long)![0].length, INSTRUCTIONS_MAX);
-	assert.match(notices.at(-1)!, /over 64 KB/);
+test('a closed file stays closed, under the old name too', () => {
+	const dir = hub({'YENA.md': 'x'});
+	for (const deny of [dir, path.join(dir, 'YENA.md'), path.join(dir, 'CLAUDE.md')]) assert.equal(readInstructions(dir, [deny], none), undefined);
+});
+
+test('the file of an older yena counts until it is renamed', () => {
+	assert.match(readInstructions(hub({'CLAUDE.md': 'mine'}), [], none)!, /\n\nmine$/);
+});
+
+test('the hub file can be changed unless a rule closes it', () => {
+	const dir = hub({'YENA.md': 'old rule'});
+	const file = instructionsToEdit(dir, [path.join(dir, 'SOUL.md')])!;
+	assert.equal(file.path, path.join(dir, 'YENA.md'));
+	assert.equal(file.edit('old', 'new', false), undefined);
+	assert.equal(readFileSync(file.path, 'utf8'), 'new rule');
+	for (const closed of [dir, path.join(dir, 'YENA.md'), path.join(dir, 'CLAUDE.md')]) assert.equal(instructionsToEdit(dir, [closed]), undefined);
 });

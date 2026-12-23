@@ -46,7 +46,7 @@ import {presentDirs, userDecides} from './policy.js';
 import {loadRulesPolicy, NO_RULES_NOTICE, type RulesPolicy} from './deps/rules.js';
 import {GeminiChatSession, type AgentProcess, type Launch} from './session.js';
 import {seedText} from './seed.js';
-import {readInstructions} from './instructions.js';
+import {instructionsToEdit, readInstructions} from './instructions.js';
 import {isModelId, NOT_IN_RECORD, Store} from './store.js';
 import {checkTools, createTable, TABLE_TOOLS} from './table.js';
 
@@ -186,6 +186,7 @@ export function createGeminiProvider(deps: ProviderDeps, hub: Hub): ChatProvider
 			return spawn(spec);
 		};
 		const record = opts.record;
+		const toEdit = opts.readOnly || profile || opts.workspace || policy.toolsOff || policy.readOnlyChat ? undefined : instructionsToEdit(paths.hubDir, [...policy.deny, ...policy.readOnly]);
 		const session = new GeminiChatSession({
 			spawn: start,
 			cwd,
@@ -222,6 +223,7 @@ export function createGeminiProvider(deps: ProviderDeps, hub: Hub): ChatProvider
 			...((opts.readOnly || policy.toolsOff) && {denyAll: true}),
 			...(opts.model && {model: opts.model}),
 			...(opts.bridge && {commandBridge: opts.bridge}),
+			...(toEdit && {instructionsFile: toEdit}),
 			...(!opts.readOnly && {admitTurn}),
 			...(opts.from && {seed: opts.from.seed}),
 			hooks: {

@@ -21,9 +21,11 @@ import {
 } from './kit.js';
 
 // Yena's console commands as tools of the chat: an MCP server on the loopback interface, one per start of the CLI,
-// named in session/new. The same three tools the claude module gives.
+// named in session/new. The same three tools the claude module gives, and one that changes the user's instructions,
+// which the CLI's own tools cannot reach.
 
-export const CONSOLE_TOOLS = ['list_commands', 'run_command', 'read_output'] as const;
+export const EDIT_TOOL = 'edit_instructions';
+export const CONSOLE_TOOLS = ['list_commands', 'run_command', 'read_output', EDIT_TOOL] as const;
 export type ConsoleTool = (typeof CONSOLE_TOOLS)[number];
 export const isConsoleTool = (v: string): v is ConsoleTool => (CONSOLE_TOOLS as readonly string[]).includes(v);
 
@@ -58,7 +60,7 @@ export type ConsoleToolsDeps = {
 	now?: () => number;
 };
 
-export type ConsoleTools = {call(name: ConsoleTool, args: Args, signal: AbortSignal): Promise<ToolResult>};
+export type ConsoleTools = {call(name: Exclude<ConsoleTool, typeof EDIT_TOOL>, args: Args, signal: AbortSignal): Promise<ToolResult>};
 
 type LineOutcome = {line: string; status: CommandRunStatus | 'skipped'; text: string};
 
@@ -158,11 +160,29 @@ export function createConsoleTools(deps: ConsoleToolsDeps): ConsoleTools {
 
 // --- the MCP server
 
-export const consoleToolSpecs = (): ToolSpec[] =>
-	CONSOLE_TOOLS.map(name => ({
+const editSpec = (alias: string): ToolSpec => ({
+	name: EDIT_TOOL,
+	description: `Changes ${alias}, the user's standing instructions, which every assistant of yena shares: replaces old_string, which must be there exactly once, with new_string. Use it only when the user asks for the change. New chats get the new text.`,
+	inputSchema: {
+		type: 'object',
+		properties: {
+			old_string: {type: 'string', description: 'The exact text to replace; empty only while there are no instructions.'},
+			new_string: {type: 'string', description: 'The text to put in its place.'},
+		},
+		required: ['old_string', 'new_string'],
+		additionalProperties: false,
+	},
+	annotations: {destructiveHint: true},
+});
+
+// alias: the name the model knows the instructions by, when the chat may change them.
+export const consoleToolSpecs = (alias?: string): ToolSpec[] => [
+	...(['list_commands', 'run_command', 'read_output'] as const).map(name => ({
 		...COMMAND_TOOLS[name],
 		annotations: name === 'run_command' ? {destructiveHint: true} : {readOnlyHint: true},
-	}));
+	})),
+	...(alias === undefined ? [] : [editSpec(alias)]),
+];
 
 export type McpServerEntry = {type: 'http'; name: string; url: string; headers: {name: string; value: string}[]};
 

@@ -8,6 +8,7 @@ import {
 	consoleServerName,
 	consoleToolSpecs,
 	createConsoleTools,
+	EDIT_TOOL,
 	isConsoleTool,
 	neverAlways,
 	startConsoleServer,
@@ -41,6 +42,7 @@ import {
 	type UiEvent,
 } from './deps/chat.js';
 import {sanitizeText} from './kit.js';
+import {ALIAS, type InstructionsFile} from './instructions.js';
 import {canonicalTool, consoleToolOf, contentText, isRecord, readCommands, readModel, readModes, readOptions, readPlan, readToolCall, str, toolResultText, type Canonical, type Command, type ToolCall} from './map.js';
 import {TABLE_SERVER, type Table} from './table.js';
 
@@ -77,6 +79,8 @@ export type GeminiSessionOptions = {
 	seed?: string;
 	// Yena's console: with it the chat gets the console tools.
 	commandBridge?: CommandBridge;
+	// The user's instructions, when the chat may change them (through a tool of the console).
+	instructionsFile?: InstructionsFile;
 	// Throws when no more chats may work now.
 	admitTurn?: () => void;
 	// Auto mode: what looks at an action first, and what it may not decide.
@@ -249,7 +253,7 @@ export class GeminiChatSession implements ChatSession {
 		const server = table
 			? await startConsoleServer({name: TABLE_SERVER, tools: table.tools, call: (name, args, signal) => this.tableCall(table, name, args, signal), log: this.opts.log})
 			: this.consoleTools
-				? await startConsoleServer({name: consoleServerName(), tools: consoleToolSpecs(), call: (name, args, signal) => this.consoleCall(name, args, signal), log: this.opts.log})
+				? await startConsoleServer({name: consoleServerName(), tools: consoleToolSpecs(this.opts.instructionsFile && ALIAS), call: (name, args, signal) => this.consoleCall(name, args, signal), log: this.opts.log})
 				: undefined;
 		if (this.isClosed()) {
 			server?.close();
@@ -522,11 +526,57 @@ export class GeminiChatSession implements ChatSession {
 		this.showConsoleCall(name, args);
 		this.busy++;
 		try {
-			return await this.consoleTools.call(name, args, signal);
+			return name === EDIT_TOOL ? await this.editInstructions(args, signal) : await this.consoleTools.call(name, args, signal);
 		} finally {
 			this.busy--;
 			if (this.turn) this.armSilence();
 		}
+	}
+
+	// The instructions hold for every model, so the user confirms each change; only acceptEdits stands for that, as it does
+	// for other edits. The check of auto mode never decides here.
+	private async editInstructions(args: Record<string, unknown>, signal: AbortSignal): Promise<ToolResult> {
+		const file = this.opts.instructionsFile;
+		const reply = (text: string, isError: boolean): ToolResult => ({content: [{type: 'text', text}], ...(isError && {isError: true})});
+		const {old_string: from, new_string: to} = args;
+		if (!file) return reply(`${ALIAS} cannot be changed in this chat.`, true);
+		if (typeof from !== 'string' || typeof to !== 'string') return reply('Give old_string and new_string.', true);
+		if (this.mode === 'plan') return reply('Plan mode changes no files.', true);
+		const problem = file.edit(from, to, true);
+		if (problem !== undefined) return reply(problem, true);
+		if (this.mode === 'acceptEdits') this.emit({type: 'audit', entry: {outcome: 'auto-accepted', toolName: 'Edit', summary: clampChars(file.path, 200)}});
+		else if (!(await this.confirmEdit(file.path, from, to, signal))) return reply('The user did not allow the change.', true);
+		// The file may have changed while the user read the question.
+		const failed = file.edit(from, to, false);
+		return failed === undefined ? reply(`${ALIAS} is changed. The change holds for every assistant, in new chats.`, false) : reply(failed, true);
+	}
+
+	private confirmEdit(file: string, from: string, to: string, signal: AbortSignal): Promise<boolean> {
+		if (signal.aborted || !this.turn || this.turn.interrupted) return Promise.resolve(false);
+		const seq = ++this.seq;
+		const request: ToolRequest = {
+			kind: 'tool',
+			id: `p${seq}-instructions`,
+			seq,
+			toolName: 'Edit',
+			input: {file_path: file, old_string: from, new_string: to},
+			cwd: this.opts.cwd,
+			path: file,
+			preview: diffLines(from, to),
+			highlights: [],
+			defaultToNo: false,
+			always: false,
+			oversize: false,
+		};
+		return new Promise(resolve => {
+			const onAbort = (): void => void this.answerPermission(request.id, {kind: 'cancel', cause: 'aborted'});
+			signal.addEventListener('abort', onAbort, {once: true});
+			this.ask(request, d => {
+				signal.removeEventListener('abort', onAbort);
+				resolve(d.kind === 'allow');
+				return d.kind === 'allow' ? 'allowed' : d.kind === 'deny' ? 'denied' : 'cancelled';
+			});
+		});
 	}
 
 	// --- the agents of a module chat

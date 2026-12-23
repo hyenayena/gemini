@@ -38,10 +38,12 @@ Plan mode is gemini's `plan` session mode. A chat without tools and a module cha
 - **Cost:** it runs on `flash`, so each check costs one short request.
 - Gemini's own check (Conseca) is not used: on an error it lets the action run.
 
-## Instructions (`CLAUDE.md`)
+## Instructions (`YENA.md`)
 
-`src/instructions.ts`. The `CLAUDE.md` of the md hub (`<YENA_DATA>/md/CLAUDE.md`), the one claude's chats load, goes into every start of a chat and of `chat ask`. So its text goes to Google (the user's decision).
+`src/instructions.ts`. The `YENA.md` of the md hub (`<YENA_DATA>/md/YENA.md`), the one every model of yena gets, goes into every start of a chat and of `chat ask`. So its text goes to Google (the user's decision).
 
+- **Its name:** the model sees it as `GEMINI.md`. That is only a name in the text it gets; no such file exists.
+- **Changing it:** with the `edit_instructions` tool, see [The console tools](#the-console-tools).
 - **How:** it is written to `home/.gemini/yena-instructions.md`, a context file that only the chats' own settings (`policy/<chat>/settings.json`) name.
 - **Only that file:** what it imports with `@` and `SOUL.md` are not read, a link is not followed, the first 64 KB count, and a `.yenarules` deny-read keeps it out.
 - **Who does not get it:** the check of auto mode, the characters of a module chat, and a profile with `loadInstructions: false` (clan).
@@ -71,11 +73,17 @@ Chat profiles, for example `clan` (`src/table.ts`, `src/aside.ts`).
 
 ## The console tools
 
-With `commandBridge` (a chat of the service or a window) the chat gets yena's console as three tools, `list_commands`, `run_command` and `read_output`, the same as in the claude module (`src/console.ts`). A read-only chat (`chat ask`) and a chat without rules have none.
+With `commandBridge` (a chat of the service or a window) the chat gets yena's console as three tools, `list_commands`, `run_command` and `read_output`, the same as in the claude module (`src/console.ts`), and `edit_instructions` as a fourth. A read-only chat (`chat ask`) and a chat without rules have none.
 
 **The server** is an MCP server on `127.0.0.1`, one for every start of the CLI. It has a random port, a random bearer token and a random name (`yena` and 8 hex digits: a project's own config could name a server too, and must not pass for this one). It refuses a request with an `Origin` or another `Host`, and closes with the CLI.
 
-**Permissions** are the console's: a `safe` command runs, a `confirm` one asks you (a `Command` prompt), a `deny` one is refused.
+**`edit_instructions`** changes your instructions (`YENA.md`, `GEMINI.md` for the model), because the CLI's own tools cannot write to the hub.
+
+- It replaces one exact piece of that file and reaches nothing else in the hub.
+- You confirm each change on a diff, in auto mode too. `acceptEdits` makes it at once, plan mode refuses it.
+- Module chats and subchats do not have it, nor does a chat whose rules close the file to reading or writing.
+
+**Permissions** of the other three are the console's: a `safe` command runs, a `confirm` one asks you (a `Command` prompt), a `deny` one is refused.
 
 - "Always" holds for that command until the chat closes.
 - Asked every time: `chat start`, `chat send`, `claude tier`, `claude auth`, `export`, and everything in plan mode.

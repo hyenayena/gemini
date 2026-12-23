@@ -461,3 +461,66 @@ test('a model set while the chat answers comes with the next message', async () 
 	assert.equal(session.model, 'model-x');
 	session.close();
 });
+
+const editCall = {name: 'edit_instructions', arguments: {old_string: 'old', new_string: 'new'}};
+
+// A turn in which the agent calls edit_instructions; what came back.
+const editTurn = async (extra: object, answer?: 'allow' | 'deny', fails = false) => {
+	const agent = new FakeAgent();
+	const writes: string[] = [];
+	const edit = (from: string, to: string, dry: boolean) => (fails ? 'not there' : (dry || writes.push(`${from}>${to}`), undefined));
+	const {session, events} = make(agent, {commandBridge: fakeBridge(() => ({status: 'ok', output: ''})), instructionsFile: {path: '/hub/YENA.md', edit}, ...extra});
+	let result: any;
+	agent.handlers['session/prompt'] = (_p, msg) => {
+		const [entry] = agent.received.find(m => m.method === 'session/new')!.params.mcpServers;
+		void mcp(entry, 'tools/list', {})
+			.then(() => mcp(entry, 'tools/call', editCall))
+			.then(r => {
+				result = r.result;
+				agent.reply(msg.id!, {stopReason: 'end_turn'});
+			});
+		return undefined;
+	};
+	session.send('go');
+	let asked: any;
+	if (answer) {
+		while (session.pendingPermissions.length === 0) await tick(2);
+		asked = session.pendingPermissions[0];
+		assert.deepEqual(writes, [], 'nothing is written before the answer');
+		session.answerPermission(asked.id, {kind: answer});
+	}
+	await turnEnd(events);
+	const questions = events.filter(e => e.type === 'permission-requested').length;
+	session.close();
+	return {result, writes, asked, questions};
+};
+
+test('a change of the instructions shows the user the edit and waits; auto mode asks too', async () => {
+	const ok = await editTurn({}, 'allow');
+	assert.deepEqual(ok.writes, ['old>new']);
+	assert.equal(ok.asked.toolName, 'Edit');
+	assert.equal(ok.asked.path, '/hub/YENA.md');
+	assert.equal(ok.asked.always, false);
+	assert.ok(ok.asked.preview);
+	assert.ok(!ok.result.isError);
+	const no = await editTurn({}, 'deny');
+	assert.deepEqual(no.writes, []);
+	assert.equal(no.result.isError, true);
+	const judge = {judge: async () => ({allow: true, reason: ''}), close: () => undefined};
+	assert.deepEqual((await editTurn({mode: 'auto', auto: {judge, userDecides: () => false}}, 'allow')).writes, ['old>new']);
+});
+
+test('acceptEdits changes the instructions at once; plan mode and a failed match change nothing', async () => {
+	const done = await editTurn({mode: 'acceptEdits'});
+	assert.deepEqual([done.writes, done.questions], [['old>new'], 0]);
+	const plan = await editTurn({mode: 'plan'});
+	assert.deepEqual([plan.writes, plan.questions, plan.result.isError], [[], 0, true]);
+	const failed = await editTurn({}, undefined, true);
+	assert.deepEqual([failed.writes, failed.questions, failed.result.content[0].text], [[], 0, 'not there']);
+});
+
+test('without a file to change the chat has no such tool', async () => {
+	const none = await editTurn({instructionsFile: undefined});
+	assert.equal(none.result, undefined);
+	assert.deepEqual(none.writes, []);
+});

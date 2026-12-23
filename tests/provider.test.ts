@@ -412,7 +412,7 @@ test('auto mode asks a second gemini that has no tools', async () => {
 	await opened.flush();
 });
 
-test('the CLAUDE.md of the md hub goes to every chat, not to a clan', async () => {
+test('the YENA.md of the md hub goes to every chat, not to a clan', async () => {
 	const {provider, paths, spawns} = setup({key: true});
 	const start = async (extra: object) => {
 		const opened = (await provider.open({origin: 'user', fresh: true, ...extra}, io))!;
@@ -424,7 +424,7 @@ test('the CLAUDE.md of the md hub goes to every chat, not to a clan', async () =
 	};
 	assert.equal(await start({}), undefined, 'there is none');
 	mkdirSync(paths.hubDir, {recursive: true});
-	writeFileSync(path.join(paths.hubDir, 'CLAUDE.md'), 'Answer in Ukrainian.\n```sh\nls\n```\n@SOUL.md');
+	writeFileSync(path.join(paths.hubDir, 'YENA.md'), 'Answer in Ukrainian.\n```sh\nls\n```\n@SOUL.md');
 	assert.deepEqual(await start({}), {context: {fileName: ['GEMINI.md', 'yena-instructions.md']}});
 	const text = readFileSync(path.join(paths.geminiHome, 'yena-instructions.md'), 'utf8');
 	assert.match(text, /^````md\n[\s\S]*Answer in Ukrainian\.[\s\S]*@SOUL\.md\n````\n$/);
@@ -450,4 +450,23 @@ test('a subchat writes only in its workspace, and only while the project is isol
 	}
 	const has = (text: string, dir: string): boolean => text.replaceAll('\\', '').includes(dir);
 	assert.deepEqual(written.map(w => [has(w, path.join(workplace, 'app')), has(w, tree), has(w, path.join(workplace, 'other'))]), [[true, false, false], [true, true, false], [false, false, false]]);
+});
+
+test('an ordinary chat may change the instructions; an ask, a module chat and a subchat may not', async () => {
+	const {provider, paths, agents} = setup({key: true});
+	mkdirSync(paths.hubDir, {recursive: true});
+	const file = path.join(paths.hubDir, 'YENA.md');
+	writeFileSync(file, 'old rule');
+	const withBridge = {...io, commandBridge: fakeBridge(() => ({status: 'ok', output: ''}))};
+	const tools = async (req: object): Promise<string[]> => {
+		const opened = (await provider.open({origin: 'user', fresh: true, ...req}, withBridge))!;
+		const [entry] = agents.at(-1)!.received.find(m => m.method === 'session/new')!.params.mcpServers;
+		const names = (await mcp(entry, 'tools/list', {})).result.tools.map((t: {name: string}) => t.name);
+		opened.close();
+		await opened.flush();
+		return names;
+	};
+	assert.ok((await tools({})).includes('edit_instructions'));
+	assert.ok(!(await tools({profile: clan})).includes('edit_instructions'));
+	assert.ok(!(await tools({origin: 'assistant', workspace: {write: []}})).includes('edit_instructions'));
 });
