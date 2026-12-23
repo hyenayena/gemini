@@ -1,5 +1,6 @@
 export {
 	BASH_REVIEW_MAX,
+	checkImages,
 	clampChars,
 	diffLines,
 	isInteractive,
@@ -29,6 +30,7 @@ export {
 	type PlanItem,
 	type Preview,
 	type PromptEntry,
+	type SendOptions,
 	type SessionSummary,
 	type ToolRequest,
 	type TurnOutcome,

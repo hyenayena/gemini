@@ -50,6 +50,7 @@ gemini starts with `--acp --admin-policy <dataDir>/policy`, `--include-directori
 
 Mapping:
 - **Messages.** A message becomes `session/prompt` with the time and shell context as their own text blocks first.
+- **Pictures** (gemini 0.1.3). Each one is an ACP `image` block before the text.
 - **Updates.**
   - Text chunks become `text-delta` events, then one `text` event per block; gemini's `[MODE_UPDATE] <mode>` chunks change the mode instead; a chunk marked `_meta.reset` (a retried answer) starts the block over.
   - Thoughts (`**subject**` and description) become `thinking` and `thinking-text`.

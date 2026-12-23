@@ -329,3 +329,21 @@ test('a mode change gemini tells as text moves the mode; a retried answer starts
 	assert.deepEqual(texts, ['broken', 'whole answer']);
 	session.close();
 });
+
+test('pictures go before the text of their message', async () => {
+	const agent = new FakeAgent();
+	const data = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC';
+	let prompt: unknown;
+	agent.handlers['session/prompt'] = params => {
+		prompt = params.prompt;
+		return {stopReason: 'end_turn'};
+	};
+	const {session, events} = make(agent);
+	assert.equal(session.takesImages, true);
+	assert.throws(() => session.send('x', {images: [{mediaType: 'image/jpeg', data}]}), /not valid/);
+	assert.equal(session.state, 'idle');
+	session.send('what is [Image #1]', {images: [{mediaType: 'image/png', data}]});
+	await turnEnd(events);
+	assert.deepEqual(prompt, [{type: 'image', mimeType: 'image/png', data}, {type: 'text', text: 'what is [Image #1]'}]);
+	session.close();
+});
