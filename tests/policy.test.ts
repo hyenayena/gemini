@@ -115,3 +115,35 @@ test('the isolated projects join the workspace; a folder with a comma is left ou
 	const args = geminiArgs({script: '/m/gemini.js', cwd: '/w/yena', env: {}, policyDir: '/d/policy', include: ['/w/a', '/w/b,c', 'rel'], model: 'gemini-2.5-pro'});
 	assert.deepEqual(args, ['/m/gemini.js', '--acp', '--admin-policy', '/d/policy', '--include-directories', '/w/a', '--model', 'gemini-2.5-pro']);
 });
+
+test("the console's own tools pass, by the name of this start; every other MCP tool and a denied path do not", () => {
+	const rules = policyRules(input({deny: ['/data/account/vault']}), 'yenaab12');
+	assert.equal(decide(rules, 'mcp_yenaab12_run_command', {command: 'project list'}), 'allow');
+	assert.equal(decide(rules, 'mcp_yenaab12_run_command', {command: 'files read /data/account/vault/k'}), 'deny');
+	assert.equal(decide(rules, 'mcp_yenaab12_other', {}), 'deny');
+	assert.equal(decide(rules, 'mcp_yena_run_command', {command: 'x'}), 'deny');
+	assert.equal(decide(policyRules(input()), 'mcp_yenaab12_run_command', {command: 'x'}), 'deny');
+	assert.equal(decide(policyRules(input({toolsOff: true}), 'yenaab12'), 'mcp_yenaab12_run_command', {}), 'deny');
+});
+
+test('gemini takes every rule, however many paths there are', () => {
+	const many = Array.from({length: 200}, (_, i) => `/w/yena/data/some-module-${i}/private folder (copy) ${i}`);
+	const rules = policyRules(input({deny: many, readOnly: many, askRead: many, askWrite: many, writable: many}));
+	for (const p of [many[0]!, many[99]!, many[199]!]) {
+		assert.equal(decide(rules, 'read_file', {file_path: `${p}/x`}), 'deny');
+		assert.equal(decide(rules, 'read_file', {file_path: `${p.slice('/w/yena/'.length)}/x`}), 'deny');
+	}
+	const open = policyRules(input({writable: many}));
+	assert.equal(decide(open, 'write_file', {file_path: `${many[150]}/a.ts`, content: 'x'}), 'ask_user');
+});
+
+test('what a file says is not taken for its path', () => {
+	const rules = policyRules(input({writable: ['/w/yena'], deny: ['/w/yena/secrets'], readOnly: ['/w/yena/.yenarules']}));
+	const content = 'import a from "../../a.js"; const files = ["secrets/a", ".yenarules", {"file_path": "../x"}];';
+	assert.equal(decide(rules, 'write_file', {file_path: 'src/a.ts', content}), 'ask_user');
+	assert.equal(decide(rules, 'write_file', {file_path: 'src/../a.ts', content: ''}), 'deny');
+	assert.equal(decide(rules, 'write_file', {file_path: '..', content: ''}), 'deny');
+	assert.equal(decide(rules, 'write_file', {file_path: '.yenarules', content: ''}), 'deny');
+	assert.equal(decide(rules, 'glob', {pattern: 'src/../secrets/*'}), 'deny');
+	assert.equal(decide(rules, 'grep_search', {pattern: '"../', dir_path: 'src'}), undefined);
+});

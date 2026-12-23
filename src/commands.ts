@@ -1,6 +1,6 @@
 import type {Command, CommandContext, Credentials, Logger, SettingOption, SettingsTab} from '../../../src/api.js';
 import {findApiKey} from './credentials.js';
-import type {Hub} from './provider.js';
+import {openSessions, type Hub} from './provider.js';
 import {isInstalled, runtimeVersion, sandboxProblem, type Paths} from './runtime.js';
 import {isModelId, type Store} from './store.js';
 
@@ -12,7 +12,7 @@ const SANDBOX_OPTIONS: SettingOption[] = [
 ];
 
 export function createGeminiCommand(deps: CommandDeps): Command {
-	const {paths, store, log} = deps;
+	const {paths, store, log, hub} = deps;
 
 	const setSandbox = (value: string): void => {
 		if (value !== '' && value !== 'on') throw new Error('Unknown option');
@@ -55,6 +55,17 @@ export function createGeminiCommand(deps: CommandDeps): Command {
 		);
 	};
 
+	const switchOpen = async (model: string, ctx: CommandContext): Promise<void> => {
+		const open = openSessions(hub);
+		const failed: string[] = [];
+		for (const session of open) {
+			await session.setModel(model).catch((err: unknown) => failed.push(err instanceof Error ? err.message : String(err)));
+		}
+		const done = open.length - failed.length;
+		if (done > 0) ctx.print(done === 1 ? 'The open chat uses it too.' : `The ${done} open chats use it too.`);
+		if (failed.length > 0) throw new Error([...new Set(failed)].join('\n'));
+	};
+
 	return {
 		name: 'gemini',
 		description: 'Gemini CLI: model, shell sandbox and status (chats open with chat new --provider gemini)',
@@ -67,7 +78,7 @@ export function createGeminiCommand(deps: CommandDeps): Command {
 			{
 				name: 'model',
 				usage: 'gemini model [model]',
-				description: 'Show or set the model of new chats',
+				description: 'Show or set the model of the chats, open ones included',
 				agent: 'confirm',
 				args: [{name: 'model', description: 'A Gemini model id (for example gemini-2.5-pro), or default', optional: true}],
 			},
@@ -98,6 +109,8 @@ export function createGeminiCommand(deps: CommandDeps): Command {
 					else if (isModelId(value)) store.update({chatModel: value});
 					else throw new Error(`Not a model id: "${String(value).slice(0, 64)}"`);
 					ctx.print(`New chats use ${value === 'default' ? "Gemini's default model" : value}.`);
+					// The default model has no name to switch to, so open chats keep theirs.
+					if (value !== 'default') await switchOpen(value, ctx);
 					return;
 				}
 				case 'sandbox': {

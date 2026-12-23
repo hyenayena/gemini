@@ -15,12 +15,15 @@ export const isModelId = (v: unknown): v is string => typeof v === 'string' && M
 
 const MAX_LINE_TEXT = 200_000;
 const MAX_TITLE = 80;
+export const NOT_IN_RECORD = 'That message is not in the record of the chat';
 
 type Entry =
 	| {t: number; role: 'user'; text: string; uuid: string}
 	| {t: number; role: 'assistant'; text: string}
 	| {t: number; role: 'title'; text: string}
-	| {t: number; role: 'end'; outcome: string};
+	| {t: number; role: 'end'; outcome: string}
+	// The messages above come from the chat this one was forked from; gemini has not been told them yet.
+	| {t: number; role: 'fork'};
 
 export class Store {
 	constructor(
@@ -79,6 +82,29 @@ export class Store {
 
 	rename(id: string, title: string): void {
 		this.append(id, {t: Date.now(), role: 'title', text: title.slice(0, MAX_TITLE)});
+	}
+
+	// The record of a copy of a chat: all of it, or up to the end of the turn that prompt `until` began.
+	fork(source: string, id: string, until?: string): void {
+		const all = this.entries(source);
+		let end = all.length;
+		if (until !== undefined) {
+			const at = all.findIndex(e => e.role === 'user' && e.uuid === until);
+			if (at < 0) throw new Error(NOT_IN_RECORD);
+			const next = all.findIndex((e, i) => i > at && e.role === 'user');
+			if (next >= 0) end = next;
+		}
+		const named = all.slice(end).filter(e => e.role === 'title').at(-1);
+		const kept: Entry[] = [...all.slice(0, end).filter(e => e.role !== 'fork'), ...(named ? [named] : []), {t: Date.now(), role: 'fork' as const}];
+		mkdirSync(this.historyDir, {recursive: true, mode: 0o700});
+		writeFileSync(this.file(id), kept.map(e => `${JSON.stringify(e)}\n`).join(''), {mode: 0o600});
+	}
+
+	// A fork nobody has written in yet: gemini's own session of it is empty.
+	unsent(id: string): boolean {
+		const all = this.entries(id);
+		const mark = all.map(e => e.role).lastIndexOf('fork');
+		return mark >= 0 && !all.slice(mark).some(e => e.role === 'user');
 	}
 
 	private entries(id: string): Entry[] {
@@ -151,7 +177,7 @@ export class Store {
 		const rows: SessionSummary[] = [];
 		for (const n of names) {
 			const id = n.slice(0, -'.jsonl'.length);
-			if (!isSessionId(id)) continue;
+			if (!isSessionId(id) || this.unsent(id)) continue;
 			let modified: number;
 			try {
 				modified = statSync(path.join(this.historyDir, n)).mtimeMs;

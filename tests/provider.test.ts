@@ -1,17 +1,19 @@
 import assert from 'node:assert/strict';
-import {mkdirSync, mkdtempSync, readFileSync, writeFileSync} from 'node:fs';
+import {existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {test} from 'node:test';
 import type {CredentialAccount, Credentials} from '../../../src/api.js';
-import {createGeminiProvider, type Hub} from '../src/provider.js';
+import {createGeminiProvider, createHub, MAX_OPEN, MAX_WORKING} from '../src/provider.js';
 import {resolvePaths, type SpawnSpec} from '../src/runtime.js';
+import type {OpenedChat} from '../src/deps/chat.js';
 import {Store} from '../src/store.js';
-import {FakeAgent, noopLog} from './helpers.js';
+import {createGeminiCommand} from '../src/commands.js';
+import {FakeAgent, fakeBridge, noopLog, tick} from './helpers.js';
 
 const KEY = 'AIza' + 'K3y_'.repeat(9);
 
-const setup = (opts: {key?: boolean; sandbox?: 'on'; problem?: string; noRules?: boolean; onPrompt?: (agent: FakeAgent) => void} = {}) => {
+const setup = (opts: {key?: boolean; sandbox?: 'on'; problem?: string; noRules?: boolean; onPrompt?: (agent: FakeAgent) => void; onAgent?: (agent: FakeAgent) => void} = {}) => {
 	const root = mkdtempSync(path.join(tmpdir(), 'gemini-provider-'));
 	const moduleDir = path.join(root, 'modules', 'gemini');
 	mkdirSync(path.join(moduleDir, '.runtime', 'gemini', 'bundle'), {recursive: true});
@@ -33,7 +35,9 @@ const setup = (opts: {key?: boolean; sandbox?: 'on'; problem?: string; noRules?:
 	if (opts.sandbox) store.update({sandbox: opts.sandbox});
 	const agents: FakeAgent[] = [];
 	const spawns: SpawnSpec[] = [];
-	const hub: Hub = {open: undefined, asking: undefined};
+	// The policy file as each start saw it.
+	const policies: string[] = [];
+	const hub = createHub();
 	const provider = createGeminiProvider(
 		{
 			paths,
@@ -45,7 +49,9 @@ const setup = (opts: {key?: boolean; sandbox?: 'on'; problem?: string; noRules?:
 			...(opts.noRules && {rules: async () => undefined}),
 			spawn: spec => {
 				spawns.push(spec);
-				const agent = new FakeAgent();
+				policies.push(readFileSync(path.join(spec.policyDir, 'yena.toml'), 'utf8'));
+				const agent = new FakeAgent(`sess-${agents.length + 1}`);
+				opts.onAgent?.(agent);
 				agent.handlers['session/prompt'] = (_p, msg) => {
 					opts.onPrompt?.(agent);
 					agent.update({sessionUpdate: 'agent_message_chunk', content: {type: 'text', text: `answer to ${_p.prompt.at(-1).text}`}});
@@ -58,7 +64,7 @@ const setup = (opts: {key?: boolean; sandbox?: 'on'; problem?: string; noRules?:
 		},
 		hub,
 	);
-	return {provider, paths, store, agents, spawns, hub};
+	return {provider, paths, store, agents, spawns, policies, hub};
 };
 
 const notices: string[] = [];
@@ -74,13 +80,13 @@ test('a chat runs on the key, sent in the request, with yena-only settings, the 
 	assert.equal(spec.env['HOME'], paths.home);
 	assert.equal(spec.env['GEMINI_API_KEY'], undefined);
 	assert.equal(spec.env['ANTHROPIC_API_KEY'], undefined);
-	assert.equal(spec.policyDir, paths.policyDir);
+	assert.equal(path.dirname(spec.policyDir), paths.policyDir);
 	assert.equal(spec.sandbox, undefined);
 	assert.deepEqual(spec.include, []);
 	assert.match(readFileSync(paths.settingsFile, 'utf8'), /"selectedType": "gemini-api-key"/);
-	assert.match(readFileSync(path.join(paths.policyDir, 'yena.toml'), 'utf8'), /decision = "deny"/);
+	assert.match(readFileSync(path.join(spawns[0]!.policyDir, 'yena.toml'), 'utf8'), /decision = "deny"/);
 	assert.equal(store.read().lastSessionId, 'sess-1');
-	await assert.rejects(provider.open({origin: 'user', fresh: true}, io), /A chat is already open/);
+	await assert.rejects(provider.open({origin: 'user', fresh: false}, io), /This chat is already open/);
 	assert.throws(() => opened.admitSend('unattended'), /does not take messages from unattended runs/);
 	opened.close();
 	await opened.flush();
@@ -111,7 +117,7 @@ test('the sandbox wraps gemini in bubblewrap; when it cannot start the shell is 
 	const opened = await on.provider.open({origin: 'user', fresh: true}, io);
 	const mounts = on.spawns[0]!.sandbox!;
 	assert.ok(mounts.includes('--ro-bind') && mounts.includes(on.paths.home));
-	assert.doesNotMatch(readFileSync(path.join(on.paths.policyDir, 'yena.toml'), 'utf8'), /toolName = "run_shell_command"/);
+	assert.doesNotMatch(readFileSync(path.join(on.spawns[0]!.policyDir, 'yena.toml'), 'utf8'), /toolName = "run_shell_command"/);
 	opened!.close();
 	await opened!.flush();
 
@@ -119,7 +125,7 @@ test('the sandbox wraps gemini in bubblewrap; when it cannot start the shell is 
 	const broken = setup({key: true, sandbox: 'on', problem: 'bubblewrap is not installed'});
 	const second = await broken.provider.open({origin: 'user', fresh: true}, io);
 	assert.equal(broken.spawns[0]!.sandbox, undefined);
-	assert.match(readFileSync(path.join(broken.paths.policyDir, 'yena.toml'), 'utf8'), /toolName = "run_shell_command"\ndecision = "deny"/);
+	assert.match(readFileSync(path.join(broken.spawns[0]!.policyDir, 'yena.toml'), 'utf8'), /toolName = "run_shell_command"\ndecision = "deny"/);
 	assert.match(notices[0]!, /shell is off/);
 	second!.close();
 	await second!.flush();
@@ -149,7 +155,7 @@ test('without the rules module the chat only talks: every tool refused, no shell
 	assert.match(notices[0]!, /rules module is not installed/);
 	assert.equal(spawns[0]!.sandbox, undefined);
 	assert.deepEqual(spawns[0]!.include, []);
-	const policy = readFileSync(path.join(paths.policyDir, 'yena.toml'), 'utf8');
+	const policy = readFileSync(path.join(spawns[0]!.policyDir, 'yena.toml'), 'utf8');
 	assert.equal(policy.match(/\[\[rule\]\]/g)?.length, 1);
 	assert.match(policy, /toolName = "\*"\ndecision = "deny"\npriority = 999/);
 	opened.session.send('hi');
@@ -160,12 +166,12 @@ test('without the rules module the chat only talks: every tool refused, no shell
 });
 
 test('ask: a read-only one-shot that prints the answer and records it', async () => {
-	const {provider, paths, store} = setup({key: true});
+	const {provider, policies, store} = setup({key: true});
 	const lines: string[] = [];
 	await provider.ask({origin: 'user', text: 'what is up', fresh: true}, {print: t => lines.push(t)});
 	assert.ok(lines.includes('answer to what is up'));
 	assert.match(lines.at(-1)!, /^\[session sess-1 · model gemini-2\.5-pro · mykey\]$/);
-	assert.match(readFileSync(path.join(paths.policyDir, 'yena.toml'), 'utf8'), /denyMessage = "This chat is read-only"/);
+	assert.match(policies[0]!, /denyMessage = "This chat is read-only"/);
 	assert.deepEqual(store.history('sess-1'), [
 		{role: 'user', text: 'what is up'},
 		{role: 'assistant', text: 'answer to what is up'},
@@ -190,4 +196,139 @@ test('sessions, history, rename and the chat model', async () => {
 	assert.equal((await provider.running()).sessions.length, 0);
 	assert.equal(provider.validModel('gemini-2.5-pro'), true);
 	assert.equal(provider.validModel('rm -rf'), false);
+});
+
+const idle = async (session: {state: string}): Promise<void> => {
+	while (session.state === 'running') await tick(2);
+};
+
+const hold = (agent: FakeAgent): void => {
+	agent.handlers['session/prompt'] = () => undefined;
+	agent.events.on('session/cancel', () => agent.reply(agent.received.filter(m => m.method === 'session/prompt').at(-1)!.id!, {stopReason: 'cancelled'}));
+};
+
+test('chats run side by side: their own answers, eight at most, four at work, stopped one by one', async () => {
+	const {provider, agents, hub} = setup({key: true});
+	const chats: OpenedChat[] = [];
+	for (let i = 0; i < MAX_OPEN; i++) chats.push((await provider.open({origin: 'user', fresh: true}, io))!);
+	await assert.rejects(provider.open({origin: 'user', fresh: true}, io), /8 chats are open here/);
+	chats[0]!.session.send('one');
+	chats[1]!.session.send('two');
+	await Promise.all([idle(chats[0]!.session), idle(chats[1]!.session)]);
+	assert.deepEqual((await provider.history('sess-1')).map(m => m.text), ['one', 'answer to one']);
+	assert.deepEqual((await provider.history('sess-2')).map(m => m.text), ['two', 'answer to two']);
+
+	agents.forEach(hold);
+	for (let i = 0; i < MAX_WORKING; i++) chats[i]!.session.send('work');
+	assert.throws(() => chats[5]!.session.send('more'), /4 chats are working right now/);
+	assert.equal(chats[5]!.session.state, 'idle');
+	const running = await provider.running();
+	assert.equal(running.sessions.length, MAX_OPEN);
+	assert.equal(running.sessions.filter(s => s.state === 'running').length, MAX_WORKING);
+	while (agents.slice(0, 4).some(a => !a.received.some(m => m.method === 'session/prompt' && m.params.prompt.at(-1).text === 'work'))) await tick(2);
+	await assert.rejects(provider.stop('nope'), /No running session matches/);
+	await assert.rejects(provider.stop('sess-'), /Several running sessions match/);
+	await provider.stop('sess-2');
+	await idle(chats[1]!.session);
+	assert.equal(chats[0]!.session.state, 'running');
+	await provider.stop();
+	await Promise.all(chats.map(c => idle(c.session)));
+
+	chats[7]!.close();
+	await chats[7]!.flush();
+	await assert.rejects(provider.open({origin: 'user', fresh: false, resume: 'sess-3'}, io), /This chat is already open/);
+	for (const c of chats) {
+		c.close();
+		await c.flush();
+	}
+	assert.equal(hub.open.size, 0);
+});
+
+test('an ask runs beside the chats, but not in a chat that is open', async () => {
+	const {provider, agents, spawns} = setup({key: true});
+	const opened = (await provider.open({origin: 'user', fresh: true}, {...io, commandBridge: fakeBridge(() => ({status: 'ok', output: ''}))}))!;
+	assert.equal(agents[0]!.received[2]!.params.mcpServers.length, 1);
+	await assert.rejects(provider.ask({origin: 'user', text: 'x', fresh: false}, {print: () => undefined}), /That chat is open; ask there/);
+	const lines: string[] = [];
+	const first = provider.ask({origin: 'user', text: 'x', fresh: true}, {print: t => lines.push(t)});
+	await assert.rejects(provider.ask({origin: 'user', text: 'y', fresh: true}, {print: () => undefined}), /An ask is already running/);
+	await first;
+	assert.ok(lines.includes('answer to x'));
+	assert.deepEqual(agents[1]!.received[2]!.params.mcpServers, [], 'an ask has no console');
+	assert.notEqual(spawns[0]!.policyDir, spawns[1]!.policyDir);
+	assert.ok(!existsSync(spawns[1]!.policyDir) && existsSync(spawns[0]!.policyDir));
+	opened.close();
+	await opened.flush();
+});
+
+test('a new model reaches the open chats', async () => {
+	const {provider, agents, store, paths, hub} = setup({key: true});
+	const command = createGeminiCommand({paths, store, log: noopLog, env: {}, hub});
+	const lines: string[] = [];
+	const ctx = {print: (t: string) => void lines.push(t)} as unknown as Parameters<typeof command.run>[1];
+	const a = (await provider.open({origin: 'user', fresh: true}, io))!;
+	const b = (await provider.open({origin: 'user', fresh: true}, io))!;
+	await command.run(['model', 'model-x'], ctx);
+	for (const agent of agents) assert.deepEqual(agent.received.at(-1)!.params, {sessionId: agent.id, modelId: 'model-x'});
+	assert.equal(a.session.model, 'model-x');
+	assert.deepEqual(lines, ['New chats use model-x.', 'The 2 open chats use it too.']);
+	agents[1]!.handlers['session/set_model'] = () => Promise.reject(new Error('unknown model id'));
+	await assert.rejects(command.run(['model', 'model-y'], ctx) as Promise<void>, /Gemini did not take the model model-y: unknown model id/);
+	assert.equal(a.session.model, 'model-y');
+	assert.equal(b.session.model, 'model-x');
+	for (const c of [a, b]) {
+		c.close();
+		await c.flush();
+	}
+});
+
+test('a fork is a new gemini session told the conversation so far; a rewind tells it up to the chosen message', async () => {
+	const {provider, agents, store} = setup({key: true});
+	const source = (await provider.open({origin: 'user', fresh: true}, io))!;
+	for (const text of ['one', 'two']) {
+		source.session.send(text);
+		await idle(source.session);
+	}
+	const [first, second] = await provider.prompts('sess-1');
+	const back = (await provider.open({origin: 'user', fresh: false, resume: 'sess-1', fork: true, resumeAt: first!.uuid, historyUntil: second!.uuid}, io))!;
+	assert.equal(agents[1]!.received[2]!.method, 'session/new');
+	assert.deepEqual((await provider.history('sess-2')).map(m => m.text), ['one', 'answer to one']);
+	assert.equal((await provider.history('sess-1')).length, 4, 'the source stays whole');
+	assert.deepEqual((await provider.sessions()).map(s => s.sessionId), ['sess-1'], 'an unsent fork is not listed');
+	back.session.send('/help', {command: true});
+	await idle(back.session);
+	assert.equal(agents[1]!.received.at(-1)!.params.prompt.length, 1, 'a command goes alone');
+	back.session.send('three');
+	await idle(back.session);
+	const prompt = agents[1]!.received.at(-1)!.params.prompt;
+	assert.equal(prompt.length, 2);
+	assert.match(prompt[0].text, /<earlier-conversation>\nUser: one\n\nYou: answer to one\n<\/earlier-conversation>$/);
+	back.session.send('four');
+	await idle(back.session);
+	assert.equal(agents[1]!.received.at(-1)!.params.prompt.length, 1, 'told once');
+	for (const c of [source, back]) {
+		c.close();
+		await c.flush();
+	}
+	assert.equal(store.unsent('sess-2'), false);
+	await assert.rejects(provider.open({origin: 'user', fresh: false, resume: 'sess-1', fork: true, resumeAt: 'nope'}, io), /not in the record/);
+});
+
+test('a fork nobody wrote in is told the conversation again when it is opened later', async () => {
+	const {provider, agents} = setup({key: true});
+	const source = (await provider.open({origin: 'user', fresh: true}, io))!;
+	source.session.send('one');
+	await idle(source.session);
+	const fork = (await provider.open({origin: 'user', fresh: false, resume: 'sess-1', fork: true}, io))!;
+	fork.close();
+	await fork.flush();
+	const again = (await provider.open({origin: 'user', fresh: false}, io))!;
+	assert.equal(agents[2]!.received[2]!.method, 'session/new');
+	again.session.send('two');
+	await idle(again.session);
+	assert.match(agents[2]!.received.at(-1)!.params.prompt[0].text, /User: one/);
+	for (const c of [source, again]) {
+		c.close();
+		await c.flush();
+	}
 });

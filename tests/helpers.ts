@@ -1,6 +1,7 @@
+import assert from 'node:assert/strict';
 import {EventEmitter} from 'node:events';
 import {PassThrough} from 'node:stream';
-import type {Logger} from '../../../src/api.js';
+import type {CommandBridge, CommandRunRequest, CommandRunStatus, Logger} from '../../../src/api.js';
 import type {policyRules} from '../src/policy.js';
 import type {AgentProcess} from '../src/session.js';
 
@@ -30,15 +31,16 @@ export class FakeAgent {
 		initialize: () => ({protocolVersion: 1, agentCapabilities: {loadSession: true}, authMethods: [{id: 'gemini-api-key', name: 'Gemini API key'}]}),
 		authenticate: () => ({}),
 		'session/new': () => ({
-			sessionId: 'sess-1',
+			sessionId: this.id,
 			modes: {currentModeId: 'default', availableModes: [{id: 'default'}, {id: 'autoEdit'}, {id: 'yolo'}, {id: 'plan'}]},
 			models: {currentModelId: 'gemini-2.5-pro', availableModels: [{modelId: 'gemini-2.5-pro'}]},
 		}),
 		'session/load': () => ({modes: {currentModeId: 'default', availableModes: [{id: 'default'}, {id: 'plan'}]}, models: {currentModelId: 'gemini-2.5-pro'}}),
 		'session/set_mode': () => ({}),
+		'session/set_model': () => ({}),
 	};
 
-	constructor() {
+	constructor(readonly id = 'sess-1') {
 		this.stdin.setEncoding('utf8');
 		this.stdin.on('data', (chunk: string) => {
 			this.buffer += chunk;
@@ -102,7 +104,7 @@ export class FakeAgent {
 		this.send({id, result});
 	}
 
-	update(update: Record<string, unknown>, sessionId = 'sess-1'): void {
+	update(update: Record<string, unknown>, sessionId = this.id): void {
 		this.send({method: 'session/update', params: {sessionId, update}});
 	}
 
@@ -129,11 +131,15 @@ const argsJson = (args: Record<string, unknown>): string =>
 		.map(k => `\0${JSON.stringify(k)}:${JSON.stringify(args[k])}\0`)
 		.join(',')}}`;
 
+// What gemini takes as a rule's regex (compileArgsPattern); it leaves any other rule out without a word.
+export const accepted = (pattern: string): boolean => pattern.length <= 2048 && !/\([^)]*[*+?{].*\)[*+?{]/.test(pattern);
+
 const MODES_ALL = ['default', 'autoEdit', 'yolo', 'plan'];
 
 // The decision of the highest-priority rule that matches, as gemini picks it (undefined: gemini's own defaults).
 export const decide = (rules: ReturnType<typeof policyRules>, tool: string, args: Record<string, unknown>, mode = 'default'): string | undefined => {
 	const json = argsJson(args);
+	for (const r of rules) if (r.args !== undefined) assert.ok(accepted(r.args), `gemini drops the rule ${r.args.slice(0, 80)}`);
 	const hits = rules
 		.filter(r => (r.modes ?? MODES_ALL).includes(mode))
 		.filter(r => {
@@ -144,3 +150,34 @@ export const decide = (rules: ReturnType<typeof policyRules>, tool: string, args
 		.sort((a, b) => b.priority - a.priority);
 	return hits[0]?.decision;
 };
+
+// Yena's console with a few commands; `run` answers a line. A line that starts with "ask" needs the user.
+export const fakeBridge = (run: (req: CommandRunRequest) => {status: CommandRunStatus; output: string}): CommandBridge => ({
+	list: () => [{name: 'project', usage: 'project', policy: 'safe', description: 'Projects', aliases: [], subcommands: []}] as unknown as ReturnType<CommandBridge['list']>,
+	run: async req => {
+		if (req.line.startsWith('ask')) {
+			const [, command, subcommand] = req.line.split(' ');
+			const ok = await req.confirm!({line: req.line, command: command!, ...(subcommand && {subcommand}), caller: req.caller});
+			if (!ok) return {status: req.signal?.aborted ? 'aborted' : 'declined', output: '', truncated: false, ms: 1};
+		}
+		return {...run(req), truncated: false, ms: 1};
+	},
+});
+
+type Entry = {url: string; headers: {name: string; value: string}[]};
+
+// One MCP request, as the CLI sends it.
+export async function mcp(entry: Entry, method: string, params: unknown, opts: {id?: number | null; signal?: AbortSignal} = {}): Promise<any> {
+	const id = opts.id === undefined ? 1 : opts.id;
+	const res = await fetch(entry.url, {
+		method: 'POST',
+		headers: {'content-type': 'application/json', accept: 'application/json, text/event-stream', ...Object.fromEntries(entry.headers.map(h => [h.name, h.value]))},
+		body: JSON.stringify({jsonrpc: '2.0', ...(id !== null && {id}), method, params}),
+		...(opts.signal && {signal: opts.signal}),
+	});
+	const text = await res.text();
+	if (id === null) return undefined;
+	if (!res.headers.get('content-type')?.includes('event-stream')) return JSON.parse(text);
+	const data = text.split('\n').find(l => l.startsWith('data: '))!.slice(6);
+	return {...JSON.parse(data), comments: text.split('\n').filter(l => l.startsWith(':')).length};
+}

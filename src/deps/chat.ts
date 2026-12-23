@@ -2,6 +2,7 @@ export {
 	BASH_REVIEW_MAX,
 	checkImages,
 	clampChars,
+	CONSOLE_SERVER_NAME,
 	diffLines,
 	isInteractive,
 	isShellContext,

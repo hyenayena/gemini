@@ -1,5 +1,6 @@
 import {spawn, spawnSync} from 'node:child_process';
-import {accessSync, chmodSync, constants, existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync} from 'node:fs';
+import {accessSync, chmodSync, constants, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync} from 'node:fs';
+import {randomBytes} from 'node:crypto';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -56,12 +57,20 @@ export const ensurePrivateDir = (dir: string): void => {
 	chmodSync(dir, 0o700);
 };
 
+// The console's MCP server is on the loopback interface, which no proxy reaches.
+const noProxy = (env: NodeJS.ProcessEnv): void => {
+	if (env['HTTPS_PROXY'] === undefined && env['HTTP_PROXY'] === undefined) return;
+	const list = (env['NO_PROXY'] ?? '').split(',').filter(Boolean);
+	if (!list.includes('127.0.0.1')) env['NO_PROXY'] = [...list, '127.0.0.1'].join(',');
+};
+
 const ENV_KEEP = ['PATH', 'LANG', 'LC_ALL', 'LC_CTYPE', 'TERM', 'TZ', 'SSL_CERT_FILE', 'SSL_CERT_DIR', 'NODE_EXTRA_CA_CERTS', 'HTTPS_PROXY', 'HTTP_PROXY', 'NO_PROXY'];
 
 // The key never goes into the environment (commands gemini runs would inherit it): it is sent in `authenticate`.
 export function buildEnv(base: NodeJS.ProcessEnv, home: string): NodeJS.ProcessEnv {
 	const env: NodeJS.ProcessEnv = {};
 	for (const k of ENV_KEEP) if (base[k] !== undefined) env[k] = base[k];
+	noProxy(env);
 	env['HOME'] = home;
 	env['GEMINI_CLI_HOME'] = home;
 	env['GEMINI_CLI_NO_RELAUNCH'] = 'true';
@@ -123,19 +132,47 @@ export const toolsOffInput = (paths: Paths): PolicyInput => ({
 	toolsOff: true,
 });
 
+// Whole at every moment: another chat may be starting and reading the file.
 const writePrivate = (file: string, text: string): void => {
-	writeFileSync(file, text, {mode: 0o600});
-	chmodSync(file, 0o600);
+	const tmp = `${file}.${randomBytes(4).toString('hex')}.tmp`;
+	writeFileSync(tmp, text, {mode: 0o600, flag: 'wx'});
+	renameSync(tmp, file);
 };
 
 // Writes gemini's settings and yena's policy; done before every start, so a change of the isolated projects or the
 // rules files reaches the next start.
-export function writeGeminiConfig(paths: Paths, input: PolicyInput): void {
+export function writeGeminiConfig(paths: Paths, policyDir: string, input: PolicyInput, server?: string): void {
 	ensurePrivateDir(paths.home);
 	ensurePrivateDir(paths.geminiHome);
 	ensurePrivateDir(paths.policyDir);
+	ensurePrivateDir(policyDir);
 	writePrivate(paths.settingsFile, settingsJson());
-	writePrivate(path.join(paths.policyDir, 'yena.toml'), policyToml(input));
+	writePrivate(path.join(policyDir, 'yena.toml'), policyToml(input, server));
+}
+
+// Every chat has a policy folder of its own: chats run side by side, a read-only one among them.
+export const chatPolicyDir = (paths: Paths): string => path.join(paths.policyDir, randomBytes(6).toString('hex'));
+
+export const removePolicy = (dir: string): void => rmSync(dir, {recursive: true, force: true});
+
+const STALE_MS = 24 * 60 * 60 * 1000;
+
+// Folders a crash left behind. Gemini reads its policy only when it starts, and every start writes the folder again.
+export function sweepPolicies(paths: Paths, now = Date.now()): void {
+	let names: string[];
+	try {
+		names = readdirSync(paths.policyDir);
+	} catch {
+		return;
+	}
+	for (const n of names) {
+		const dir = path.join(paths.policyDir, n);
+		try {
+			if (/^[0-9a-f]{12}$/.test(n) && now - lstatSync(dir).mtimeMs > STALE_MS) removePolicy(dir);
+		} catch {
+			// gone already
+		}
+	}
 }
 
 export const editableIn = (roots: readonly string[]) => (p: string): boolean => isInside(p, roots);

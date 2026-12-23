@@ -2,12 +2,12 @@
 
 Gemini CLI integration for yena: the chat provider `gemini` (label `Gemini CLI`). It drives Google's official, unmodified `gemini` CLI (npm `@google/gemini-cli`) over the Agent Client Protocol (`gemini --acp`, JSON-RPC on stdin and stdout), the way Google documents it for IDE and tool integrations. It never calls the Gemini API itself.
 
-It is a yena plugin (`runtime: "node"`, `entry: src/index.ts`, `install: bin/install`, version 0.1.0). It depends on chat `^0.7.39` (the contract and `registerChatProvider`) and md; rules (`^0.2.0`, what the chat may touch), account (`^0.9.4`, the `gemini-key` kind) and project are optional and loaded at runtime. Without rules the chat only talks: one admin rule refuses every tool, no shell, sandbox or extra folders, and the chat says so. It loads no UI: the views are chat's.
+It is a yena plugin (`runtime: "node"`, `entry: src/index.ts`, `install: bin/install`, version 0.1.4). It depends on core (the console tools' texts), chat `^0.7.54` (the contract and `registerChatProvider`) and md; rules (`^0.2.0`, what the chat may touch), account (`^0.9.4`, the `gemini-key` kind) and project are optional and loaded at runtime. Without rules the chat only talks: one admin rule refuses every tool, no shell, sandbox or extra folders, and the chat says so. It loads no UI: the views are chat's.
 
 ## Use
 
 - A Gemini API key (Google AI Studio): `account add <name> gemini-key`, `account secret <name> key`, `account grant gemini`. `GEMINI_API_KEY` in yena's environment works too. There is no Google sign-in: since 2026-06-18 Google serves personal accounts through Antigravity CLI, and Gemini CLI stays for API keys and Code Assist.
-- `gemini status` (safe), `gemini model [model]` (confirm; the model of new chats, or `default`), `gemini sandbox [on|off]` (deny for assistants; the shell sandbox of new chats, also the `Shell sandbox` setting in the `Gemini` settings tab).
+- `gemini status` (safe), `gemini model [model]` (confirm; the model of new and open chats, or `default` for new ones), `gemini sandbox [on|off]` (deny for assistants; the shell sandbox of new chats, also the `Shell sandbox` setting in the `Gemini` settings tab).
 - Chats: `chat new --provider gemini`, or make Gemini CLI the default provider in the `Chat` settings tab. `chat ask`, `chat resume`, `chat sessions`, `chat stop` work as for Claude.
 
 ## Credentials and origin
@@ -21,12 +21,14 @@ The user's and the assistant's chats are recorded and resume the last session. U
 Before every start the provider writes:
 
 - `home/.gemini/settings.json`: `security.auth.selectedType = "gemini-api-key"`; auto-update, its notice, usage statistics, telemetry, hooks (`hooksConfig`), skills, IDE mode, folder trust and gemini's own sandbox off; no MCP servers; YOLO mode and permanent ("all future sessions") approvals off.
-- `policy/yena.toml`, loaded with `--admin-policy`: the admin tier outranks gemini's defaults, the user tier and every "allow always" of the session. Rules (gemini matches a regex over the call's arguments as JSON):
+- `policy/<chat>/yena.toml` (a folder for each chat, removed when it closes), loaded with `--admin-policy`: the admin tier outranks gemini's defaults, the user tier and every "allow always" of the session. Rules (gemini matches a regex over the call's arguments as JSON):
   - deny, every tool: an argument that names a denied path (the rules module's `resolvePolicy`: its shared denies, the `.yenarules` deny-read paths and this module's `state.json`), absolute anywhere (a command line included) or relative to the workspace in the file tools;
-  - deny: a file-tool path with a `..` segment; every MCP tool (`mcp_*`);
+  - deny: a file-tool path with a `..` segment; every MCP tool (`mcp_*`) but the three of yena's console, by their exact names;
   - deny writes (`write_file`, `replace`) to the rules files and deny-write paths; ask for the `.yenarules` ask-read and ask-write paths;
   - writes ask inside the isolated projects (relative paths too when the checkout itself is isolated) and are denied everywhere else (default mode; plan mode keeps gemini's own read-only rules);
   - a read-only chat (`chat ask`) denies writes and the shell; so does a chat whose sandbox is on but cannot start (the shell only).
+
+  Gemini drops a rule without a word when its regex is over 2048 characters, compiles to over 2000 steps or repeats a group, so the rules repeat no group and a long list of paths is split (`alternatives` in `src/policy.ts`; `accepted` in `tests/helpers.ts` holds every rule to it).
 - With the shell sandbox on, gemini runs inside bubblewrap (`bwrap`, `--ro-bind / /`, its own `/tmp`, an empty `/proc`, user, pid, ipc and uts namespaces, `--new-session`, `--die-with-parent`): writable are only its home and the isolated projects with their docs and stages; the rules files, deny-write paths and `settings.json` are read-only; every denied path is masked (an empty read-only tmpfs over a folder, `/dev/null` over a file). Only existing, literal paths are mounted; a path with glob characters is covered by its nearest clean parent. The network stays open. When bubblewrap cannot start (`bwrap` missing, or no user namespaces) the chat says so and runs without the sandbox and without the shell, as claude does.
 
 gemini gets a small environment of its own (`PATH`, locale, `TZ`, proxies, `HOME`, `GEMINI_CLI_HOME`, `GEMINI_CLI_NO_RELAUNCH`, `GEMINI_SANDBOX=false`, `NO_BROWSER`); yena's other variables, credentials included, are not passed.
@@ -44,9 +46,9 @@ Residual risks:
 `src/session.ts` (`GeminiChatSession`, the chat module's `ChatSession`) starts gemini on the first need and sends:
 - `initialize` (no client fs or terminal);
 - `authenticate` (the key);
-- `session/new` (cwd: yena's checkout, no MCP servers) or `session/load`, which drops the history gemini replays.
+- `session/new` (cwd: yena's checkout; the only MCP server is yena's console, below) or `session/load`, which drops the history gemini replays.
 
-gemini starts with `--acp --admin-policy <dataDir>/policy`, `--include-directories` for each isolated project (its file tools refuse paths outside the workspace; a folder with a comma in its name is left out) and `--model` when a chat model is set.
+gemini starts with `--acp --admin-policy <dataDir>/policy/<chat>`, `--include-directories` for each isolated project (its file tools refuse paths outside the workspace; a folder with a comma in its name is left out) and `--model` when a chat model is set.
 
 Mapping:
 - **Messages.** A message becomes `session/prompt` with the time and shell context as their own text blocks first.
@@ -58,9 +60,19 @@ Mapping:
   - Plans, `usage_update` and `available_commands_update` feed the plan widget, the context meter and the command hints.
 - **Modes.** Plan mode is gemini's `plan` session mode; there is no auto mode.
 - **Interrupt.** It sends `session/cancel`; when gemini does not end the prompt within 8 s it is stopped, and the next message loads the session again.
-- **Timeout.** A turn times out after 10 minutes of silence.
+- **Timeout.** A turn times out after 10 minutes of silence; waiting for the user's answer or for a console command does not count.
+- **Fork and rewind.** Gemini cannot copy a session over ACP, so a fork is a new session whose first message carries the conversation so far as text (`src/seed.ts`, the last 200,000 characters; tool calls are not in it). A rewind carries it up to the chosen message. Files are not restored. A fork nobody wrote in is not listed.
+- **Model.** `gemini model <model>` also reaches the open chats (`session/set_model`): at once, or with the next message while a chat answers.
 
-Chats are one at a time, local only (no background runner, no hosted chat, no module profiles yet). yena keeps its own record of the chats in `<dataDir>/history/<session>.jsonl` (messages, titles) and `state.json` (`{v: 1, lastSessionId, chatModel, lastModel, sandbox}`); gemini keeps its sessions in `home/.gemini/tmp/`.
+Chats run side by side: at most 8 open and 4 at work, each with its own CLI process. `chat ask` runs beside them, but does not continue a chat that is open. They run in yena's process (its service holds them for the windows); there is no background runner of the module's own and no module profiles.
+
+yena keeps its own record of the chats in `<dataDir>/history/<session>.jsonl` (messages, titles) and `state.json` (`{v: 1, lastSessionId, chatModel, lastModel, sandbox}`); gemini keeps its sessions in `home/.gemini/tmp/`.
+
+## Console
+
+With `commandBridge` (a chat of the service or a window) the chat gets yena's console as three tools, `list_commands`, `run_command` and `read_output`, the same as in the claude module (`src/console.ts`). They are an MCP server on `127.0.0.1`, one for every start of the CLI, with a random port, a random bearer token and a random name (`yena` and 8 hex digits: a project's own config could name a server too, and must not pass for this one). It refuses a request with an `Origin` or another `Host`, and closes with the CLI. A read-only chat (`chat ask`) and a chat without rules have none.
+
+A `safe` command runs, a `confirm` one asks the user (a `Command` prompt), a `deny` one is refused, as the console decides. "Always" holds for that command until the chat closes; `chat start`, `chat send`, `claude tier`, `claude auth` and `export` are asked every time, and so is everything in plan mode. An interrupt takes the question back and ends the command. A call may take 590 s; comments in the answer's stream keep it alive meanwhile.
 
 ## Install
 

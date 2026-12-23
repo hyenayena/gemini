@@ -1,5 +1,5 @@
 import {randomUUID} from 'node:crypto';
-import type {Credentials, Logger} from '../../../src/api.js';
+import type {CommandBridge, Credentials, Logger} from '../../../src/api.js';
 import {findApiKey, NO_KEY, redactKeys, type ApiKey} from './credentials.js';
 import {
 	isInteractive,
@@ -15,13 +15,16 @@ import {
 } from './deps/chat.js';
 import {
 	buildEnv,
+	chatPolicyDir,
 	editableIn,
 	gatherPolicy,
 	isInstalled,
+	removePolicy,
 	runtimeVersion,
 	sandboxMounts,
 	sandboxProblem,
 	spawnAgent,
+	sweepPolicies,
 	withProjects,
 	writeGeminiConfig,
 	type Paths,
@@ -29,8 +32,9 @@ import {
 } from './runtime.js';
 import {presentDirs} from './policy.js';
 import {loadRulesPolicy, NO_RULES_NOTICE, type RulesPolicy} from './deps/rules.js';
-import {GeminiChatSession, type AgentProcess} from './session.js';
-import {isModelId, Store} from './store.js';
+import {GeminiChatSession, type AgentProcess, type Launch} from './session.js';
+import {seedText} from './seed.js';
+import {isModelId, NOT_IN_RECORD, Store} from './store.js';
 
 export type ProviderDeps = {
 	paths: Paths;
@@ -47,22 +51,52 @@ export type ProviderDeps = {
 };
 
 export type Hub = {
-	open: {session: GeminiChatSession; interactive: boolean; startedAt: number} | undefined;
+	open: Map<GeminiChatSession, {startedAt: number}>;
+	// Chats that are starting: they count as open, and their session cannot be opened twice.
+	opening: Set<{resume?: string}>;
 	asking: AbortController | undefined;
 };
 
+export const createHub = (): Hub => ({open: new Map(), opening: new Set(), asking: undefined});
+
+// As many as the claude module holds.
+export const MAX_OPEN = 8;
+export const MAX_WORKING = 4;
+
+export const openSessions = (hub: Hub): GeminiChatSession[] => [...hub.open.keys()].filter(s => s.state !== 'closed');
+
+const ASK_THERE = 'That chat is open; ask there, or start a new one';
 const ASK_TIMEOUT_MS = 5 * 60 * 1000;
+// The chat a new one copies: all of it, or up to and with prompt `until`; `seed` tells it to gemini.
+type ForkFrom = {source: string; until?: string; seed: string};
+
 const NOT_INSTALLED = 'Gemini CLI is not installed. Run modules/gemini/bin/install.';
 
 // Fails closed: whatever is not known to be interactive (a missing or unexpected value included) is unattended.
 const interactiveOrigin = (origin: Origin): boolean => isInteractive(origin);
 
 export function createGeminiProvider(deps: ProviderDeps, hub: Hub): ChatProvider {
+	const isOpen = (id: string | undefined): boolean =>
+		id !== undefined && (openSessions(hub).some(s => s.sessionId === id) || [...hub.opening].some(o => o.resume === id));
+
+	const admitTurn = (): void => {
+		if (openSessions(hub).filter(s => s.state === 'running').length >= MAX_WORKING) {
+			throw new Error(`${MAX_WORKING} chats are working right now, the most at once. Your message stays in the input; send it when one of them is done.`);
+		}
+	};
 	const {paths, store, log} = deps;
 	const redact = (text: string) => redactKeys(text);
 	const scrub = makeScrub(redact);
 	const reveal = makeReveal(redact);
 	const probe = deps.sandboxProblem ?? (() => sandboxProblem(deps.env['PATH']));
+
+	// Gemini cannot copy a session, so a copy of a chat is a new session that is told the conversation so far.
+	const forkFrom = (source: string, until: string | undefined): ForkFrom => {
+		const prompts = store.prompts(source);
+		const at = until === undefined ? prompts.length - 1 : prompts.findIndex(p => p.uuid === until);
+		if (at < 0) throw new Error(NOT_IN_RECORD);
+		return {source, ...(until !== undefined && {until}), seed: seedText(store.history(source, undefined, prompts[at + 1]?.uuid))};
+	};
 
 	const key = async (): Promise<ApiKey> => {
 		if (!isInstalled(paths)) throw new Error(NOT_INSTALLED);
@@ -81,7 +115,7 @@ export function createGeminiProvider(deps: ProviderDeps, hub: Hub): ChatProvider
 		return {on: false, shell: false};
 	};
 
-	const makeSession = async (apiKey: ApiKey, opts: {resume?: string; model?: string; mode?: OpenRequest['mode']; readOnly?: boolean; record: boolean; notice: (text: string) => void}) => {
+	const makeSession = async (apiKey: ApiKey, opts: {resume?: string; model?: string; mode?: OpenRequest['mode']; readOnly?: boolean; record: boolean; notice: (text: string) => void; bridge?: CommandBridge; from?: ForkFrom}) => {
 		const rules = await (deps.rules ?? loadRulesPolicy)();
 		if (!rules) {
 			log.warn('rules module missing: tools off');
@@ -90,21 +124,26 @@ export function createGeminiProvider(deps: ProviderDeps, hub: Hub): ChatProvider
 		// Without tools there is no shell to sandbox.
 		const sandbox = rules ? sandboxFor(opts.notice) : {on: false, shell: false};
 		const policy = await gatherPolicy({paths, log, projects: await withProjects(paths), ...(rules && {rules})}, {shell: sandbox.shell, ...(opts.readOnly && {readOnly: true})});
-		writeGeminiConfig(paths, policy);
 		const env = buildEnv(deps.env, paths.home);
 		const spawn = deps.spawn ?? spawnAgent;
-		const spec: SpawnSpec = {
-			script: paths.script,
-			cwd: paths.projectDir,
-			env,
-			policyDir: paths.policyDir,
-			include: policy.readOnlyChat ? [] : presentDirs(policy.writable).filter(d => d !== paths.projectDir),
-			...(opts.model && {model: opts.model}),
-			...(sandbox.on && {sandbox: sandboxMounts(paths, policy)}),
+		sweepPolicies(paths);
+		const policyDir = chatPolicyDir(paths);
+		const start = (launch: Launch): AgentProcess => {
+			writeGeminiConfig(paths, policyDir, policy, launch.server);
+			const spec: SpawnSpec = {
+				script: paths.script,
+				cwd: paths.projectDir,
+				env,
+				policyDir,
+				include: policy.readOnlyChat ? [] : presentDirs(policy.writable).filter(d => d !== paths.projectDir),
+				...(launch.model !== undefined && {model: launch.model}),
+				...(sandbox.on && {sandbox: sandboxMounts(paths, policy)}),
+			};
+			return spawn(spec);
 		};
 		const record = opts.record;
 		const session = new GeminiChatSession({
-			spawn: () => spawn(spec),
+			spawn: start,
 			cwd: paths.projectDir,
 			apiKey: apiKey.value,
 			...(opts.resume && {resume: opts.resume}),
@@ -113,7 +152,12 @@ export function createGeminiProvider(deps: ProviderDeps, hub: Hub): ChatProvider
 			log,
 			editable: editableIn(policy.readOnlyChat ? [] : policy.writable),
 			...((opts.readOnly || policy.toolsOff) && {denyAll: true}),
+			...(opts.model && {model: opts.model}),
+			...(opts.bridge && {commandBridge: opts.bridge}),
+			...(!opts.readOnly && {admitTurn}),
+			...(opts.from && {seed: opts.from.seed}),
 			hooks: {
+				forked: id => opts.from && store.fork(opts.from.source, id, opts.from.until),
 				session: (id, model) => {
 					if (!record) return;
 					store.update({lastSessionId: id, ...(model && isModelId(model) && {lastModel: model})});
@@ -123,22 +167,22 @@ export function createGeminiProvider(deps: ProviderDeps, hub: Hub): ChatProvider
 				turnEnd: (id, outcome) => record && store.end(id, outcome),
 			},
 		});
-		return {session, sandboxed: sandbox.on};
+		return {session, sandboxed: sandbox.on, cleanup: () => removePolicy(policyDir)};
 	};
 
 	const runAsk = async (text: string, fresh: boolean, interactive: boolean, io: AskEnv): Promise<void> => {
 		const apiKey = await key();
 		const state = store.read();
 		const resume = fresh || !interactive ? undefined : state.lastSessionId;
-		const {session} = await makeSession(apiKey, {
-			...(resume && {resume}),
+		if (isOpen(resume)) throw new Error(ASK_THERE);
+		const {session, cleanup} = await makeSession(apiKey, {
+			...(resume && (store.unsent(resume) ? {from: forkFrom(resume, undefined)} : {resume})),
 			...(state.chatModel && {model: state.chatModel}),
 			readOnly: true,
 			record: interactive,
 			notice: io.print,
 		});
-		const controller = new AbortController();
-		hub.asking = controller;
+		const controller = hub.asking ?? new AbortController();
 		const timer = setTimeout(() => controller.abort(), deps.askTimeoutMs ?? ASK_TIMEOUT_MS);
 		timer.unref?.();
 		const onAbort = () => controller.abort();
@@ -156,12 +200,14 @@ export function createGeminiProvider(deps: ProviderDeps, hub: Hub): ChatProvider
 				});
 				controller.signal.addEventListener('abort', () => void session.interrupt(), {once: true});
 				session.start().then(
-					() => session.send(text),
-					err => {
-						off();
-						reject(err);
+					() => {
+						if (controller.signal.aborted) throw new Error('The ask was stopped or timed out');
+						session.send(text);
 					},
-				);
+				).catch((err: unknown) => {
+					off();
+					reject(err as Error);
+				});
 			});
 			if (outcome.outcome !== 'ok') throw new Error(controller.signal.aborted ? 'The ask was stopped or timed out' : (outcome.error ?? `The ask ended: ${outcome.outcome}`));
 			io.print(scrub(parts.join('\n\n')));
@@ -169,8 +215,8 @@ export function createGeminiProvider(deps: ProviderDeps, hub: Hub): ChatProvider
 		} finally {
 			clearTimeout(timer);
 			io.signal?.removeEventListener('abort', onAbort);
-			hub.asking = undefined;
 			session.close();
+			cleanup();
 		}
 	};
 
@@ -192,7 +238,6 @@ export function createGeminiProvider(deps: ProviderDeps, hub: Hub): ChatProvider
 
 		open: async (req: OpenRequest, io: OpenEnv): Promise<OpenedChat | undefined> => {
 			if (hub.asking) throw new Error('An ask is already running');
-			if (hub.open && hub.open.session.state !== 'closed') throw new Error('A chat is already open');
 			if (req.profile) throw new Error('Gemini does not run module chats yet');
 			const interactive = interactiveOrigin(req.origin);
 			if (req.resume && !interactive) throw new Error('A chat of yours cannot be resumed by an unattended run');
@@ -201,17 +246,32 @@ export function createGeminiProvider(deps: ProviderDeps, hub: Hub): ChatProvider
 			// Unattended runs start fresh and are not recorded: the session list is the user's.
 			const resume = interactive ? (req.resume ?? (req.fresh ? undefined : state.lastSessionId)) : undefined;
 			const model = req.model ?? state.chatModel;
-			const {session, sandboxed} = await makeSession(apiKey, {
-				...(resume && {resume}),
-				...(model && {model}),
-				...(req.mode && {mode: req.mode}),
-				record: interactive,
-				notice: io.notice,
-			});
-			await session.start();
-			if (resume) session.title = store.title(resume);
-			hub.open = {session, interactive, startedAt: Date.now()};
-			log.info('chat opened', {resumed: resume !== undefined, interactive, sandboxed});
+			const forking = resume !== undefined && (req.fork === true || store.unsent(resume));
+			if (openSessions(hub).length + hub.opening.size >= MAX_OPEN) throw new Error(`${MAX_OPEN} chats are open here, the most at once; end one first`);
+			if (!forking && isOpen(resume)) throw new Error('This chat is already open');
+			const opening = {...(resume && !forking && {resume})};
+			hub.opening.add(opening);
+			let made: Awaited<ReturnType<typeof makeSession>> | undefined;
+			try {
+				made = await makeSession(apiKey, {
+					...(forking ? {from: forkFrom(resume, req.fork ? req.resumeAt : undefined)} : resume && {resume}),
+					...(model && {model}),
+					...(req.mode && {mode: req.mode}),
+					record: interactive,
+					notice: io.notice,
+					...(io.commandBridge && {bridge: io.commandBridge}),
+				});
+				await made.session.start();
+			} catch (err) {
+				made?.cleanup();
+				throw err;
+			} finally {
+				hub.opening.delete(opening);
+			}
+			const {session, sandboxed, cleanup} = made;
+			if (resume) session.title = store.title(session.sessionId ?? resume);
+			hub.open.set(session, {startedAt: Date.now()});
+			log.info('chat opened', {resumed: resume !== undefined, forked: forking, interactive, sandboxed});
 			return {
 				session,
 				scrub,
@@ -226,7 +286,8 @@ export function createGeminiProvider(deps: ProviderDeps, hub: Hub): ChatProvider
 				},
 				close: () => session.close(),
 				flush: async () => {
-					if (hub.open?.session === session) hub.open = undefined;
+					hub.open.delete(session);
+					cleanup();
 				},
 			};
 		},
@@ -239,47 +300,44 @@ export function createGeminiProvider(deps: ProviderDeps, hub: Hub): ChatProvider
 		title: async id => store.title(id),
 		rename: async (id, name) => {
 			store.rename(id, name);
-			if (hub.open?.session.sessionId === id) hub.open.session.setTitle(name);
+			for (const s of openSessions(hub)) if (s.sessionId === id) s.setTitle(name);
 		},
 		projectDir: () => paths.projectDir,
 
 		running: async () => {
-			const open = hub.open;
-			if (!open || open.session.state === 'closed') return {sessions: [], starting: false};
-			const s = open.session;
-			return {
-				sessions: [
-					{
-						kind: 'chat',
-						where: 'local',
-						state: s.pendingPermissions.length > 0 ? 'waiting-permission' : s.state === 'running' ? 'running' : 'idle',
-						...(s.title && {title: scrub(s.title).slice(0, 80)}),
-						...(s.sessionId && {session8: s.sessionId.slice(0, 8)}),
-						startedAt: open.startedAt,
-						pid: process.pid,
-						pending: s.pendingPermissions.length,
-						queued: 0,
-					},
-				],
-				starting: false,
-			};
+			const sessions = openSessions(hub).map(s => ({
+				kind: 'chat' as const,
+				where: 'local' as const,
+				state: s.pendingPermissions.length > 0 ? ('waiting-permission' as const) : s.state === 'running' ? ('running' as const) : ('idle' as const),
+				...(s.title && {title: scrub(s.title).slice(0, 80)}),
+				...(s.sessionId && {session8: s.sessionId.slice(0, 8)}),
+				startedAt: hub.open.get(s)!.startedAt,
+				pid: process.pid,
+				pending: s.pendingPermissions.length,
+				queued: 0,
+			}));
+			return {sessions, starting: hub.opening.size > 0};
 		},
 
 		stop: async id => {
-			if (hub.asking) {
-				hub.asking.abort();
-				return {kind: 'ask', via: 'signal'};
+			const open = openSessions(hub);
+			if (id === undefined) {
+				if (hub.asking) {
+					hub.asking.abort();
+					return {kind: 'ask', via: 'signal'};
+				}
+				if (open.length === 0) return undefined;
+				await Promise.all(open.map(s => s.interrupt()));
+				return {kind: 'chat', via: 'signal'};
 			}
-			const open = hub.open;
-			if (!open || open.session.state === 'closed') return undefined;
-			if (id !== undefined && !(open.session.sessionId ?? '').startsWith(id.toLowerCase())) {
-				throw new Error(`No running session matches "${scrub(id).slice(0, 40)}". Usage: chat stop [session]`);
-			}
-			await open.session.interrupt();
+			const found = open.filter(s => (s.sessionId ?? '').startsWith(id.toLowerCase()));
+			if (found.length === 0) throw new Error(`No running session matches "${scrub(id).slice(0, 40)}". Usage: chat stop [session]`);
+			if (found.length > 1) throw new Error(`Several running sessions match "${scrub(id).slice(0, 40)}"; give more of the id`);
+			await found[0]!.interrupt();
 			return {kind: 'chat', via: 'signal'};
 		},
 
-		commandHints: () => (hub.open && hub.open.session.state !== 'closed' ? [...hub.open.session.commands] : []),
+		commandHints: () => [...(openSessions(hub).at(-1)?.commands ?? [])],
 
 		describe: async () => {
 			const state = store.read();
@@ -294,8 +352,13 @@ export function createGeminiProvider(deps: ProviderDeps, hub: Hub): ChatProvider
 
 		ask: async (req, io) => {
 			if (hub.asking) throw new Error('An ask is already running');
-			if (hub.open && hub.open.session.state !== 'closed') throw new Error('A chat is open; ask there');
-			await runAsk(req.text, req.fresh, interactiveOrigin(req.origin), io);
+			// Taken before the first wait, so a second ask cannot start beside it.
+			hub.asking = new AbortController();
+			try {
+				await runAsk(req.text, req.fresh, interactiveOrigin(req.origin), io);
+			} finally {
+				hub.asking = undefined;
+			}
 		},
 
 		validModel: isModelId,
