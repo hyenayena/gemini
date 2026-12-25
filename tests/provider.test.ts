@@ -88,6 +88,8 @@ test('a chat runs on the key, sent in the request, with yena-only settings, the 
 	assert.equal(store.read().lastSessionId, 'sess-1');
 	await assert.rejects(provider.open({origin: 'user', fresh: false}, io), /This chat is already open/);
 	assert.throws(() => opened.admitSend('unattended'), /does not take messages from unattended runs/);
+	assert.throws(() => opened.admitSend('module'));
+	for (const origin of ['report', 'event'] as const) opened.admitSend(origin);
 	opened.close();
 	await opened.flush();
 	assert.equal(provider.redact(`key ${KEY}`), 'key [gemini key]');
@@ -428,4 +430,24 @@ test('the CLAUDE.md of the md hub goes to every chat, not to a clan', async () =
 	assert.match(text, /^````md\n[\s\S]*Answer in Ukrainian\.[\s\S]*@SOUL\.md\n````\n$/);
 	assert.equal(await start({profile: {...clan, loadInstructions: false}}), undefined);
 	assert.doesNotMatch(readFileSync(path.join(paths.geminiHome, 'settings.json'), 'utf8'), /yena-instructions/);
+});
+
+test('a subchat writes only in its workspace, and only while the project is isolated', async () => {
+	const {provider, paths, policies} = setup({key: true});
+	const data = path.dirname(paths.dataDir);
+	const workplace = path.join(path.dirname(data), 'workplace');
+	const tree = path.join(workplace, 'app', '.yena-worktrees', 'x');
+	mkdirSync(tree, {recursive: true});
+	mkdirSync(path.join(data, 'project'), {recursive: true});
+	writeFileSync(path.join(data, 'project', 'state.json'), JSON.stringify({v: 1, workplace, stage: path.join(path.dirname(data), 'stage'), session: {isolated: ['app'], stages: []}}));
+	const written: string[] = [];
+	for (const workspace of [undefined, {write: [tree, path.join(workplace, 'other')]}, {write: []}]) {
+		const opened = await provider.open({origin: workspace ? 'assistant' : 'user', fresh: true, ...(workspace && {workspace})}, io);
+		assert.ok(opened);
+		written.push(policies.at(-1)!);
+		opened.close();
+		await opened.flush();
+	}
+	const has = (text: string, dir: string): boolean => text.replaceAll('\\', '').includes(dir);
+	assert.deepEqual(written.map(w => [has(w, path.join(workplace, 'app')), has(w, tree), has(w, path.join(workplace, 'other'))]), [[true, false, false], [true, true, false], [false, false, false]]);
 });

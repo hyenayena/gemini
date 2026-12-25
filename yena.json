@@ -1,6 +1,6 @@
 {
 	"name": "gemini",
-	"version": "0.1.8",
+	"version": "0.1.9",
 	"category": "integration",
 	"description": "Gemini CLI integration",
 	"runtime": "node",
@@ -17,7 +17,7 @@
 		},
 		"chat": {
 			"source": "chat",
-			"version": "^0.7.56"
+			"version": "^0.7.58"
 		},
 		"md": {
 			"source": "md",

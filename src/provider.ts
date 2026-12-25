@@ -2,7 +2,9 @@ import {randomUUID} from 'node:crypto';
 import type {CommandBridge, Credentials, Logger} from '../../../src/api.js';
 import {findApiKey, NO_KEY, redactKeys, type ApiKey} from './credentials.js';
 import {
+	isFollowUp,
 	isInteractive,
+	narrowReader,
 	makeReveal,
 	makeScrub,
 	type AskEnv,
@@ -13,6 +15,7 @@ import {
 	type OpenEnv,
 	type OpenRequest,
 	type Origin,
+	type Workspace,
 } from './deps/chat.js';
 import {Aside} from './aside.js';
 import {createJudge, JUDGE_TIMEOUT_MS, judgePrompt} from './auto.js';
@@ -128,7 +131,7 @@ export function createGeminiProvider(deps: ProviderDeps, hub: Hub): ChatProvider
 		return {on: false, shell: false};
 	};
 
-	const makeSession = async (apiKey: ApiKey, opts: {resume?: string; model?: string; mode?: OpenRequest['mode']; readOnly?: boolean; record: boolean; notice: (text: string) => void; bridge?: CommandBridge; from?: ForkFrom; profile?: ChatProfile}) => {
+	const makeSession = async (apiKey: ApiKey, opts: {resume?: string; model?: string; mode?: OpenRequest['mode']; readOnly?: boolean; record: boolean; notice: (text: string) => void; bridge?: CommandBridge; from?: ForkFrom; profile?: ChatProfile; workspace?: Workspace}) => {
 		const rules = await (deps.rules ?? loadRulesPolicy)();
 		if (!rules) {
 			log.warn('rules module missing: tools off');
@@ -136,7 +139,9 @@ export function createGeminiProvider(deps: ProviderDeps, hub: Hub): ChatProvider
 		}
 		// Without tools there is no shell to sandbox.
 		const sandbox = rules ? sandboxFor(opts.notice) : {on: false, shell: false};
-		const policy = await gatherPolicy({paths, log, projects: await withProjects(paths), ...(rules && {rules})}, {shell: sandbox.shell, ...(opts.readOnly && {readOnly: true})});
+		const wide = await withProjects(paths);
+		const projects = wide && narrowReader(wide, opts.workspace);
+		const policy = await gatherPolicy({paths, log, ...(projects && {projects}), ...(rules && {rules})}, {shell: sandbox.shell, ...(opts.readOnly && {readOnly: true})});
 		const env = buildEnv(deps.env, paths.home);
 		const spawn = deps.spawn ?? spawnAgent;
 		sweepPolicies(paths);
@@ -289,6 +294,7 @@ export function createGeminiProvider(deps: ProviderDeps, hub: Hub): ChatProvider
 		label: 'Gemini CLI',
 		modes: ['default', 'acceptEdits', 'plan', 'auto'],
 		profiles: true,
+		workspaces: true,
 		redact,
 
 		admit: async () => {
@@ -328,6 +334,7 @@ export function createGeminiProvider(deps: ProviderDeps, hub: Hub): ChatProvider
 					record: interactive,
 					notice: io.notice,
 					...(io.commandBridge && {bridge: io.commandBridge}),
+					...(req.workspace && {workspace: req.workspace}),
 				});
 				await made.session.start();
 			} catch (err) {
@@ -350,7 +357,8 @@ export function createGeminiProvider(deps: ProviderDeps, hub: Hub): ChatProvider
 				...(resume && {resume}),
 				detachedWhileRunning: () => false,
 				admitSend: origin => {
-					if (!interactiveOrigin(origin) && interactive) throw new Error('The open chat does not take messages from unattended runs');
+					// A follow-up is the outcome of work the user started from this chat; the chat module bounds what it may start.
+					if (!interactiveOrigin(origin) && !isFollowUp(origin) && interactive) throw new Error('The open chat does not take messages from unattended runs');
 				},
 				close: () => session.close(),
 				flush: async () => {
