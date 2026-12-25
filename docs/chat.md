@@ -67,6 +67,7 @@ Chat profiles, for example `clan` (`src/table.ts`, `src/aside.ts`).
 
 - **The moderator** is the chat's gemini. The profile's system prompt replaces gemini's own (`GEMINI_SYSTEM_MD`). Its only tools are `Agent` and `SendMessage` of a small MCP server of yena's (`yenatable`); the admin policy denies every other one.
 - **Each character** is another gemini process started the same way, with no tools, on the model of its tier: `flash-lite` for light, `flash` for standard, `pro` for strong and max. It remembers the conversation while the chat is open, stops after the profile's idle time and loads it again when called.
+- **What it hears** is chat's (`createTableLog`): the message, the others' lines, and what it missed while it was silent. In a chat opened again it gets the whole talk.
 - **The limits** hold in the server, not in the prompt: calls per message, one call per character, what a character is told.
 - **A profile that needs any other tool** is refused.
 - `chat continue` does not go back to a module chat. After a resume the moderator remembers the conversation and the characters start anew.

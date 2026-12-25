@@ -15,6 +15,7 @@ import {
 	type OpenEnv,
 	type OpenRequest,
 	type Origin,
+	type TableEntry,
 	type Workspace,
 } from './deps/chat.js';
 import {Aside} from './aside.js';
@@ -131,7 +132,7 @@ export function createGeminiProvider(deps: ProviderDeps, hub: Hub): ChatProvider
 		return {on: false, shell: false};
 	};
 
-	const makeSession = async (apiKey: ApiKey, opts: {resume?: string; model?: string; mode?: OpenRequest['mode']; readOnly?: boolean; record: boolean; notice: (text: string) => void; bridge?: CommandBridge; from?: ForkFrom; profile?: ChatProfile; workspace?: Workspace}) => {
+	const makeSession = async (apiKey: ApiKey, opts: {resume?: string; model?: string; mode?: OpenRequest['mode']; readOnly?: boolean; record: boolean; notice: (text: string) => void; bridge?: CommandBridge; from?: ForkFrom; profile?: ChatProfile; table?: readonly TableEntry[]; workspace?: Workspace}) => {
 		const rules = await (deps.rules ?? loadRulesPolicy)();
 		if (!rules) {
 			log.warn('rules module missing: tools off');
@@ -199,6 +200,7 @@ export function createGeminiProvider(deps: ProviderDeps, hub: Hub): ChatProvider
 								aside(profile.agents[name]!.prompt, TIER_MODEL[profile.agents[name]!.tier ?? 'light'], {remembers: true, idleMs: profile.keepAliveMs ?? ASIDE_IDLE_MS, timeoutMs: AGENT_TIMEOUT_MS}),
 							redact,
 							log,
+							...(opts.table && {earlier: opts.table}),
 						}),
 					}
 				: !opts.readOnly &&
@@ -329,7 +331,7 @@ export function createGeminiProvider(deps: ProviderDeps, hub: Hub): ChatProvider
 			let made: Awaited<ReturnType<typeof makeSession>> | undefined;
 			try {
 				made = await makeSession(apiKey, {
-					...(profile && {profile}),
+					...(profile && {profile, ...(req.table && {table: req.table})}),
 					...(forking ? {from: forkFrom(resume, req.fork ? req.resumeAt : undefined)} : resume && {resume}),
 					...(model && {model}),
 					...(req.mode && {mode: req.mode}),

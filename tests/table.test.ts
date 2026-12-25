@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
+import {FOLLOW_UP_CONTEXT} from '../../chat/src/contract/follow-up.js';
 import type {ChatProfile, UiEvent} from '../src/deps/chat.js';
-import {checkTools, composeInput, createTable} from '../src/table.js';
+import {checkTools, createTable} from '../src/table.js';
 import {noopLog} from './helpers.js';
 
 const profile = (extra: Partial<ChatProfile> = {}): ChatProfile => ({
@@ -94,10 +95,19 @@ test('an agent that passes is not quoted; one that failed may be called again', 
 	assert.equal(events.filter(e => e.kind === 'tool-use').length, events.filter(e => e.kind === 'tool-result').length);
 });
 
-test('a profile with other tools is refused, and the input stays within its limit', () => {
+test('a profile with other tools is refused', () => {
 	assert.throws(() => checkTools({mainTools: ['Agent', 'Bash']}), /not Bash/);
 	checkTools({mainTools: []});
-	const long = composeInput('u'.repeat(20_000), Array.from({length: 20}, (_, i) => ({agent: 'a', text: `${i} ${'x'.repeat(5000)}`})), {a: 'A'});
-	assert.ok(long.length <= 16 * 1024);
-	assert.match(long, /A: 19 /);
+});
+
+test('an agent called later hears what it missed; a report is not the words of the user', async () => {
+	const {table, call, asked} = make(profile({agentInput: 'turn'}), agent => `${agent} speaks`);
+	table.sent('one');
+	await call('Agent', {subagent_type: 'skeptic', prompt: 'go'});
+	table.sent('two');
+	await call('Agent', {subagent_type: 'builder', prompt: 'go'});
+	assert.equal(asked.at(-1), 'builder: Said at the table before:\nUser: one\nSkeptic: skeptic speaks\n\nThe user says:\ntwo');
+	table.sent('three', `${FOLLOW_UP_CONTEXT}\n\nthe parser is fixed`);
+	await call('SendMessage', {to: 'skeptic', message: 'go'});
+	assert.equal(asked.at(-1), 'skeptic: Said at the table before, while you were silent:\nUser: two\nBuilder: builder speaks\nReport on the work:\n> the parser is fixed\n\nThe user says:\nthree');
 });

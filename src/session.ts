@@ -376,7 +376,7 @@ export class GeminiChatSession implements ChatSession {
 		this.title ??= clampChars(text.replace(/\s+/g, ' ').trim(), 60) || undefined;
 		this.turn = {startedAt: this.now(), stats: new TurnStats(), interrupted: false, timedOut: false, seeded, ended: new AbortController()};
 		this.said = [...this.said, text].slice(-SAID_KEEP);
-		this.opts.table?.sent(text);
+		this.opts.table?.sent(text, opts.context);
 		this.text = '';
 		this.thought = undefined;
 		this.tools.clear();
