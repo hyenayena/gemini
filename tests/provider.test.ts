@@ -6,7 +6,7 @@ import {test} from 'node:test';
 import type {CredentialAccount, Credentials} from '../../../src/api.js';
 import {createGeminiProvider, createHub, MAX_OPEN, MAX_WORKING} from '../src/provider.js';
 import {resolvePaths, type SpawnSpec} from '../src/runtime.js';
-import type {ChatProfile, OpenedChat, UiEvent} from '../src/deps/chat.js';
+import type {ChatProfile, ChatSession, OpenedChat, UiEvent} from '../src/deps/chat.js';
 import {Store} from '../src/store.js';
 import {createGeminiCommand} from '../src/commands.js';
 import {FakeAgent, fakeBridge, mcp, noopLog, tick} from './helpers.js';
@@ -68,6 +68,16 @@ const setup = (opts: {key?: boolean; sandbox?: 'on'; problem?: string; noRules?:
 };
 
 const notices: string[] = [];
+const say = (session: ChatSession, text: string): Promise<void> =>
+	new Promise(resolve => {
+		const off = session.subscribe(e => {
+			if (e.type !== 'turn-end') return;
+			off();
+			resolve();
+		});
+		session.send(text);
+	});
+
 const io = {print: () => undefined, notice: (t: string) => void notices.push(t), wait: async () => true};
 
 test('a chat runs on the key, sent in the request, with yena-only settings, the admin policy and a clean environment', async () => {
@@ -85,6 +95,8 @@ test('a chat runs on the key, sent in the request, with yena-only settings, the 
 	assert.deepEqual(spec.include, []);
 	assert.match(readFileSync(paths.settingsFile, 'utf8'), /"selectedType": "gemini-api-key"/);
 	assert.match(readFileSync(path.join(spawns[0]!.policyDir, 'yena.toml'), 'utf8'), /decision = "deny"/);
+	assert.equal(store.read().lastSessionId, undefined, '`chat continue` does not go back to a chat nobody wrote in');
+	await say(opened.session, 'hi');
 	assert.equal(store.read().lastSessionId, 'sess-1');
 	await assert.rejects(provider.open({origin: 'user', fresh: false}, io), /This chat is already open/);
 	assert.throws(() => opened.admitSend('unattended'), /does not take messages from unattended runs/);
@@ -250,6 +262,7 @@ test('an ask runs beside the chats, but not in a chat that is open', async () =>
 	const {provider, agents, spawns} = setup({key: true});
 	const opened = (await provider.open({origin: 'user', fresh: true}, {...io, commandBridge: fakeBridge(() => ({status: 'ok', output: ''}))}))!;
 	assert.equal(agents[0]!.received[2]!.params.mcpServers.length, 1);
+	await say(opened.session, 'hi');
 	await assert.rejects(provider.ask({origin: 'user', text: 'x', fresh: false}, {print: () => undefined}), /That chat is open; ask there/);
 	const lines: string[] = [];
 	const first = provider.ask({origin: 'user', text: 'x', fresh: true}, {print: t => lines.push(t)});
