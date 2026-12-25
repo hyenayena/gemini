@@ -1,4 +1,5 @@
 export {
+	FOLLOW_UP_CONTEXT,
 	BASH_REVIEW_MAX,
 	checkImages,
 	clampChars,

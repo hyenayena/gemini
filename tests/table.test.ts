@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {FOLLOW_UP_CONTEXT} from '../../chat/src/contract/follow-up.js';
-import type {ChatProfile, UiEvent} from '../src/deps/chat.js';
+import {FOLLOW_UP_CONTEXT, type ChatProfile, type UiEvent} from '../src/deps/chat.js';
 import {checkTools, createTable} from '../src/table.js';
 import {noopLog} from './helpers.js';
 

@@ -92,7 +92,7 @@ test('what it does not allow is asked, with the reason; a failed check says so o
 	assert.deepEqual(request.kind === 'tool' && request.highlights, [{level: 'info', text: 'Auto mode asks: it deletes'}]);
 	session.answerPermission(request.id, {kind: 'allow'});
 	assert.deepEqual(await answer, {outcome: 'selected', optionId: 'yes'});
-	const errors = (): number => events.filter(e => e.type === 'mode' && e.error !== undefined).length;
+	const errors = (): number => events.filter(e => e.type === 'mode' && e.note !== undefined).length;
 	assert.equal(errors(), 0);
 	for (let i = 0; i < 2; i++) {
 		const next = permission({title: 'https://example.com', kind: 'fetch', rawInput: {url: 'https://example.com'}});
@@ -100,6 +100,7 @@ test('what it does not allow is asked, with the reason; a failed check says so o
 		assert.deepEqual(await next, {outcome: 'selected', optionId: 'no'});
 	}
 	assert.equal(errors(), 1);
+	assert.ok(!events.some(e => e.type === 'mode' && e.error !== undefined), 'the mode is not refused');
 	session.close();
 });
 

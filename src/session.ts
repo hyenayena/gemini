@@ -624,7 +624,7 @@ export class GeminiChatSession implements ChatSession {
 			if (verdict.allow && this.mode === 'auto' && this.turn === turn && !turn.interrupted) return undefined;
 			if (verdict.reason === NOT_CHECKED && !this.autoFailed && this.turn === turn && !turn.interrupted) {
 				this.autoFailed = true;
-				this.emit({type: 'mode', mode: this.mode, error: 'Auto mode cannot check actions now, so yena asks you'});
+				this.emit({type: 'mode', mode: this.mode, note: 'Auto mode could not check this action, so yena asks you; the mode stays on'});
 			}
 			return verdict.reason || 'auto mode was not sure';
 		} finally {
