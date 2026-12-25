@@ -467,7 +467,7 @@ export class GeminiChatSession implements ChatSession {
 	}
 
 	setMode(mode: ChatMode): void {
-		const refused = this.opts.table ? 'A module chat has no modes' : mode === 'auto' && !this.opts.auto ? 'Auto mode is not available in this chat' : undefined;
+		const refused = this.opts.table ? 'A module chat has no modes' : mode === 'auto' && !this.opts.auto ? 'Auto mode is not available in this chat' : mode === 'sandbox' ? 'Sandbox mode is for Claude only' : undefined;
 		if (refused !== undefined) {
 			this.emit({type: 'mode', mode: this.mode, error: refused});
 			return;

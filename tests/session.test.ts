@@ -305,6 +305,8 @@ test('plan mode switches gemini to its plan mode', async () => {
 	const call = agent.received.find(m => m.method === 'session/set_mode');
 	assert.deepEqual(call?.params, {sessionId: 'sess-1', modeId: 'plan'});
 	assert.equal(session.mode, 'plan');
+	session.setMode('sandbox');
+	assert.notEqual(session.mode, 'sandbox');
 	session.setMode('auto');
 	assert.ok(events.some(e => e.type === 'mode' && e.error !== undefined));
 	assert.equal(session.mode, 'plan');
