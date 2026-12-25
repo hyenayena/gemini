@@ -6,6 +6,7 @@ import {NOT_CHECKED, type Judge} from './auto.js';
 import {
 	commandKey,
 	consoleServerName,
+	callSkill,
 	consoleToolSpecs,
 	createConsoleTools,
 	EDIT_TOOL,
@@ -44,6 +45,7 @@ import {
 import {sanitizeText} from './kit.js';
 import {ALIAS, type InstructionsFile} from './instructions.js';
 import {canonicalTool, consoleToolOf, contentText, isRecord, readCommands, readModel, readModes, readOptions, readPlan, readToolCall, str, toolResultText, type Canonical, type Command, type ToolCall} from './map.js';
+import {SKILL_TOOL, type Skills} from './skills.js';
 import {TABLE_SERVER, type Table} from './table.js';
 
 export type AgentProcess = {
@@ -81,6 +83,7 @@ export type GeminiSessionOptions = {
 	commandBridge?: CommandBridge;
 	// The user's instructions, when the chat may change them (through a tool of the console).
 	instructionsFile?: InstructionsFile;
+	skills?: Skills;
 	// Throws when no more chats may work now.
 	admitTurn?: () => void;
 	// Auto mode: what looks at an action first, and what it may not decide.
@@ -253,7 +256,7 @@ export class GeminiChatSession implements ChatSession {
 		const server = table
 			? await startConsoleServer({name: TABLE_SERVER, tools: table.tools, call: (name, args, signal) => this.tableCall(table, name, args, signal), log: this.opts.log})
 			: this.consoleTools
-				? await startConsoleServer({name: consoleServerName(), tools: consoleToolSpecs(this.opts.instructionsFile && ALIAS), call: (name, args, signal) => this.consoleCall(name, args, signal), log: this.opts.log})
+				? await startConsoleServer({name: consoleServerName(), tools: consoleToolSpecs(this.opts.instructionsFile && ALIAS, this.opts.skills?.list()), call: (name, args, signal) => this.consoleCall(name, args, signal), log: this.opts.log})
 				: undefined;
 		if (this.isClosed()) {
 			server?.close();
@@ -526,6 +529,7 @@ export class GeminiChatSession implements ChatSession {
 		this.showConsoleCall(name, args);
 		this.busy++;
 		try {
+			if (name === SKILL_TOOL) return callSkill(this.opts.skills, args);
 			return name === EDIT_TOOL ? await this.editInstructions(args, signal) : await this.consoleTools.call(name, args, signal);
 		} finally {
 			this.busy--;

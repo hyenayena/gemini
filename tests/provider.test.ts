@@ -452,11 +452,13 @@ test('a subchat writes only in its workspace, and only while the project is isol
 	assert.deepEqual(written.map(w => [has(w, path.join(workplace, 'app')), has(w, tree), has(w, path.join(workplace, 'other'))]), [[true, false, false], [true, true, false], [false, false, false]]);
 });
 
-test('an ordinary chat may change the instructions; an ask, a module chat and a subchat may not', async () => {
+test('an ordinary chat may change the instructions and read the skills; an ask, a module chat and (the instructions) a subchat may not', async () => {
 	const {provider, paths, agents} = setup({key: true});
 	mkdirSync(paths.hubDir, {recursive: true});
 	const file = path.join(paths.hubDir, 'YENA.md');
 	writeFileSync(file, 'old rule');
+	mkdirSync(path.join(paths.hubDir, 'skills', 'notes'), {recursive: true});
+	writeFileSync(path.join(paths.hubDir, 'skills', 'notes', 'SKILL.md'), 'How to take notes');
 	const withBridge = {...io, commandBridge: fakeBridge(() => ({status: 'ok', output: ''}))};
 	const tools = async (req: object): Promise<string[]> => {
 		const opened = (await provider.open({origin: 'user', fresh: true, ...req}, withBridge))!;
@@ -467,6 +469,8 @@ test('an ordinary chat may change the instructions; an ask, a module chat and a 
 		return names;
 	};
 	assert.ok((await tools({})).includes('edit_instructions'));
+	assert.ok((await tools({})).includes('activate_skill'));
 	assert.ok(!(await tools({profile: clan})).includes('edit_instructions'));
+	assert.ok(!(await tools({profile: clan})).includes('activate_skill'));
 	assert.ok(!(await tools({origin: 'assistant', workspace: {write: []}})).includes('edit_instructions'));
 });

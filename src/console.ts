@@ -19,13 +19,14 @@ import {
 	readOutput,
 	type OutputStore,
 } from './kit.js';
+import {SKILL_TOOL, type Skills} from './skills.js';
 
 // Yena's console commands as tools of the chat: an MCP server on the loopback interface, one per start of the CLI,
-// named in session/new. The same three tools the claude module gives, and one that changes the user's instructions,
-// which the CLI's own tools cannot reach.
+// named in session/new. The same three tools the claude module gives, one that changes the user's instructions and one
+// that reads yena's skills, which the CLI's own tools cannot reach.
 
 export const EDIT_TOOL = 'edit_instructions';
-export const CONSOLE_TOOLS = ['list_commands', 'run_command', 'read_output', EDIT_TOOL] as const;
+export const CONSOLE_TOOLS = ['list_commands', 'run_command', 'read_output', EDIT_TOOL, SKILL_TOOL] as const;
 export type ConsoleTool = (typeof CONSOLE_TOOLS)[number];
 export const isConsoleTool = (v: string): v is ConsoleTool => (CONSOLE_TOOLS as readonly string[]).includes(v);
 
@@ -60,7 +61,7 @@ export type ConsoleToolsDeps = {
 	now?: () => number;
 };
 
-export type ConsoleTools = {call(name: Exclude<ConsoleTool, typeof EDIT_TOOL>, args: Args, signal: AbortSignal): Promise<ToolResult>};
+export type ConsoleTools = {call(name: Exclude<ConsoleTool, typeof EDIT_TOOL | typeof SKILL_TOOL>, args: Args, signal: AbortSignal): Promise<ToolResult>};
 
 type LineOutcome = {line: string; status: CommandRunStatus | 'skipped'; text: string};
 
@@ -175,13 +176,40 @@ const editSpec = (alias: string): ToolSpec => ({
 	annotations: {destructiveHint: true},
 });
 
-// alias: the name the model knows the instructions by, when the chat may change them.
-export const consoleToolSpecs = (alias?: string): ToolSpec[] => [
+const skillSpec = (list: string): ToolSpec => ({
+	name: SKILL_TOOL,
+	description: `Reads one of yena's skills: instructions for a particular task. When a task fits a skill, read it first and follow it. The skills:\n${list}`,
+	inputSchema: {
+		type: 'object',
+		properties: {
+			name: {type: 'string', description: 'The name of the skill.'},
+			file: {type: 'string', description: 'Another file of the skill that its text points to, as a path inside the skill; leave it out for the skill itself.'},
+		},
+		required: ['name'],
+		additionalProperties: false,
+	},
+	annotations: {readOnlyHint: true},
+});
+
+// Reading asks nobody: it is text the user or a module put there for the models.
+export function callSkill(skills: Skills | undefined, args: Args): ToolResult {
+	const {name, file} = args;
+	const fail = (text: string): ToolResult => ({content: [{type: 'text', text}], isError: true});
+	if (typeof name !== 'string' || (file !== undefined && typeof file !== 'string')) return fail('Give the name of a skill.');
+	const text = skills?.read(name, file || undefined);
+	if (text !== undefined) return {content: [{type: 'text', text}]};
+	const list = skills?.list();
+	return fail(file ? 'The skill has no such file.' : list === undefined ? 'There are no skills.' : `There is no such skill. The skills:\n${list}`);
+}
+
+// alias: the name the model knows the instructions by, when the chat may change them; skills: their list, if any.
+export const consoleToolSpecs = (alias?: string, skills?: string): ToolSpec[] => [
 	...(['list_commands', 'run_command', 'read_output'] as const).map(name => ({
 		...COMMAND_TOOLS[name],
 		annotations: name === 'run_command' ? {destructiveHint: true} : {readOnlyHint: true},
 	})),
 	...(alias === undefined ? [] : [editSpec(alias)]),
+	...(skills === undefined ? [] : [skillSpec(skills)]),
 ];
 
 export type McpServerEntry = {type: 'http'; name: string; url: string; headers: {name: string; value: string}[]};

@@ -74,7 +74,7 @@ Chat profiles, for example `clan` (`src/table.ts`, `src/aside.ts`).
 
 ## The console tools
 
-With `commandBridge` (a chat of the service or a window) the chat gets yena's console as three tools, `list_commands`, `run_command` and `read_output`, the same as in the claude module (`src/console.ts`), and `edit_instructions` as a fourth. A read-only chat (`chat ask`) and a chat without rules have none.
+With `commandBridge` (a chat of the service or a window) the chat gets yena's console as three tools, `list_commands`, `run_command` and `read_output`, the same as in the claude module (`src/console.ts`), `edit_instructions` as a fourth and `activate_skill` as a fifth. A read-only chat (`chat ask`) and a chat without rules have none.
 
 **The server** is an MCP server on `127.0.0.1`, one for every start of the CLI. It has a random port, a random bearer token and a random name (`yena` and 8 hex digits: a project's own config could name a server too, and must not pass for this one). It refuses a request with an `Origin` or another `Host`, and closes with the CLI.
 
@@ -83,6 +83,12 @@ With `commandBridge` (a chat of the service or a window) the chat gets yena's co
 - It replaces one exact piece of that file and reaches nothing else in the hub.
 - You confirm each change on a diff, in auto mode too. `acceptEdits` makes it at once, plan mode refuses it.
 - Module chats and subchats do not have it, nor does a chat whose rules close the file to reading or writing.
+
+**`activate_skill`** (`src/skills.ts`) reads yena's skills, the ones Claude has too: of the installed modules and of the md hub.
+
+- Their names and descriptions are in the tool's description.
+- Reading one asks nobody. Only the skill's own folder is read, and a `.yenarules` deny-read holds.
+- Module chats do not have it. Without any skill there is no such tool.
 
 **Permissions** of the other three are the console's: a `safe` command runs, a `confirm` one asks you (a `Command` prompt), a `deny` one is refused.
 

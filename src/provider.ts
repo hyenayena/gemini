@@ -48,6 +48,7 @@ import {loadRulesPolicy, NO_RULES_NOTICE, type RulesPolicy} from './deps/rules.j
 import {GeminiChatSession, type AgentProcess, type Launch} from './session.js';
 import {seedText} from './seed.js';
 import {instructionsToEdit, readInstructions} from './instructions.js';
+import {createSkills} from './skills.js';
 import {isModelId, NOT_IN_RECORD, Store} from './store.js';
 import {checkTools, createTable, TABLE_TOOLS} from './table.js';
 
@@ -57,6 +58,8 @@ export type ProviderDeps = {
 	log: Logger;
 	credentials?: Credentials;
 	env: NodeJS.ProcessEnv;
+	// The installed modules, for their skills.
+	modules?: readonly {name: string; skill?: string}[];
 	// Tests replace gemini and the bubblewrap probe.
 	spawn?: (spec: SpawnSpec) => AgentProcess;
 	sandboxProblem?: () => string | undefined;
@@ -187,6 +190,7 @@ export function createGeminiProvider(deps: ProviderDeps, hub: Hub): ChatProvider
 			return spawn(spec);
 		};
 		const record = opts.record;
+		const skills = opts.readOnly || profile || policy.toolsOff || !opts.bridge ? undefined : createSkills({hub: paths.hubDir, deny: policy.deny, ...(deps.modules && {modules: deps.modules})});
 		const toEdit = opts.readOnly || profile || opts.workspace || policy.toolsOff || policy.readOnlyChat ? undefined : instructionsToEdit(paths.hubDir, [...policy.deny, ...policy.readOnly]);
 		const session = new GeminiChatSession({
 			spawn: start,
@@ -226,6 +230,7 @@ export function createGeminiProvider(deps: ProviderDeps, hub: Hub): ChatProvider
 			...(opts.model && {model: opts.model}),
 			...(opts.bridge && {commandBridge: opts.bridge}),
 			...(toEdit && {instructionsFile: toEdit}),
+			...(skills && {skills}),
 			...(!opts.readOnly && {admitTurn}),
 			...(opts.from && {seed: opts.from.seed}),
 			hooks: {

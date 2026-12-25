@@ -10,7 +10,7 @@ const plugin: ModulePlugin = host => {
 	const paths = resolvePaths(host.dataDir);
 	const store = new Store(paths.stateFile, paths.historyDir);
 	const hub = createHub();
-	const base = {paths, store, log, env: process.env, ...(host.credentials && {credentials: host.credentials})};
+	const base = {paths, store, log, env: process.env, ...(host.build && {modules: host.build.modules}), ...(host.credentials && {credentials: host.credentials})};
 	const provider = createGeminiProvider(base, hub);
 	const unregister = registerChatProvider(provider);
 	if (!unregister) log.warn('chat provider not registered');
