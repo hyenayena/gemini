@@ -3,7 +3,7 @@ import type {Credentials, Logger} from '../../../src/api.js';
 export const KEY_KIND = 'gemini-key';
 const KEY_FIELD = 'key';
 
-export const NO_KEY = 'Gemini needs an API key, and none is stored. Add one: account add <name> gemini-key, then account secret <name> key';
+export const NO_KEY = 'Gemini needs an API key, and none is stored. Add one: account add <name> --kind gemini-key, then account secret <name> key';
 
 export type ApiKey = {account: string; value: string};
 
@@ -20,7 +20,7 @@ export const registerKeyRedaction = (log: Logger, value: string): void => {
 export const redactKeys = (text: string): string => {
 	let out = text;
 	for (const v of redactors) out = out.split(v).join('[gemini key]');
-	return out.replace(/AIza[0-9A-Za-z_-]{30,}/g, '[gemini key]');
+	return out.replace(/AIza[0-9A-Za-z_-]{30,}|\bAQ\.[0-9A-Za-z._-]{20,}/g, '[gemini key]');
 };
 
 // The first usable Gemini key of the account module, else GEMINI_API_KEY from yena's environment.

@@ -36,7 +36,7 @@ export function createGeminiCommand(deps: CommandDeps): Command {
 
 	const status = async (ctx: CommandContext): Promise<void> => {
 		const state = store.read();
-		let key = 'none (account add <name> gemini-key)';
+		let key = 'none (account add <name> --kind gemini-key)';
 		try {
 			const k = await findApiKey(deps.credentials, deps.env, log);
 			if (k) key = k.account;
