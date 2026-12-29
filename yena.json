@@ -1,37 +1,31 @@
 {
 	"name": "gemini",
-	"version": "0.1.2",
+	"version": "0.2.2",
 	"category": "integration",
 	"description": "Gemini CLI integration",
+	"deviations": {
+		"skills": "it connects a model; the skills of the other modules teach that model"
+	},
 	"runtime": "node",
 	"entry": "src/index.ts",
+	"host": "^0.11.7",
 	"install": "bin/install",
 	"export": {"deny": ["**"]},
 	"credentials": {
 		"gemini-key": "read"
 	},
 	"dependencies": {
+		"connector": {
+			"source": "connector",
+			"version": "^0.1.2"
+		},
 		"chat": {
 			"source": "chat",
-			"version": "^0.7.39"
-		},
-		"md": {
-			"source": "md",
-			"version": "^0.1.0"
-		},
-		"rules": {
-			"source": "rules",
-			"version": "^0.2.0",
-			"optional": true
+			"version": "^0.7.66"
 		},
 		"account": {
 			"source": "account",
 			"version": "^0.9.4",
-			"optional": true
-		},
-		"project": {
-			"source": "project",
-			"version": "^0.4.0",
 			"optional": true
 		}
 	}

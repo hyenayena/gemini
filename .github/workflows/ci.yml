@@ -1,0 +1,11 @@
+# Typecheck and tests inside yenapi, with its develop and the develop of the modules this one depends on.
+name: ci
+on:
+  push:
+    branches: [develop, main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  check:
+    uses: hyenayena/yenapi/.github/workflows/module.yml@develop
