@@ -30,14 +30,14 @@ Writes follow this table in the default mode; plan mode keeps gemini's own read-
 
 ## The shell sandbox
 
-With it on, gemini runs inside bubblewrap: `bwrap`, `--ro-bind / /`, its own `/tmp`, an empty `/proc`, user, pid, ipc and uts namespaces, `--new-session`, `--die-with-parent`.
+On by default (`gemini sandbox off` turns it off). Gemini runs inside bubblewrap: `bwrap`, `--ro-bind / /`, its own `/tmp`, an empty `/proc`, user, pid, ipc and uts namespaces, `--new-session`, `--die-with-parent`.
 
 - **Writable:** only its home and the isolated projects with their docs and stages.
 - **Read-only:** the rules files, deny-write paths and `settings.json`.
 - **Masked:** every denied path (an empty read-only tmpfs over a folder, `/dev/null` over a file).
 - **Globs:** only existing, literal paths are mounted; a path with glob characters is covered by its nearest clean parent.
 - **Network:** stays open.
-- **When bubblewrap cannot start** (`bwrap` missing, or no user namespaces) the chat says so and runs without the sandbox and without the shell, as claude does.
+- **When bubblewrap cannot start** (`bwrap` missing, or no user namespaces) the chat says so and runs without the sandbox and without the shell.
 
 ## The environment
 

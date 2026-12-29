@@ -3,8 +3,8 @@ import {mkdirSync, mkdtempSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {test} from 'node:test';
-import {bwrapArgs, isInside, literal, policyRules, policyToml, settingsJson, userDecides, type PolicyInput} from '../src/policy.js';
-import {editableIn, geminiArgs} from '../src/runtime.js';
+import {bwrapArgs, policyRules, policyToml, settingsJson, type PolicyInput} from '../src/policy.js';
+import {geminiArgs} from '../src/runtime.js';
 import {decide} from './helpers.js';
 
 const dir = () => mkdtempSync(path.join(tmpdir(), 'gemini-policy-'));
@@ -103,14 +103,6 @@ test('bubblewrap: the root read-only, home and projects writable, secrets masked
 	assert.ok(!ro.join(' ').includes(`--bind ${proj}`));
 });
 
-test('literal and isInside', () => {
-	assert.equal(literal('/'), undefined);
-	assert.equal(literal('/nope/nowhere'), undefined);
-	assert.equal(literal('/tmp/../tmp'), '/tmp');
-	assert.equal(isInside('/w/p/a.ts', ['/w/p']), true);
-	assert.equal(isInside('/w/pp/a.ts', ['/w/p']), false);
-});
-
 test('the isolated projects join the workspace; a folder with a comma is left out', () => {
 	const args = geminiArgs({script: '/m/gemini.js', cwd: '/w/yena', env: {}, policyDir: '/d/policy', include: ['/w/a', '/w/b,c', 'rel'], model: 'gemini-2.5-pro'});
 	assert.deepEqual(args, ['/m/gemini.js', '--acp', '--admin-policy', '/d/policy', '--include-directories', '/w/a', '--model', 'gemini-2.5-pro']);
@@ -148,15 +140,8 @@ test('what a file says is not taken for its path', () => {
 	assert.equal(decide(rules, 'grep_search', {pattern: '"../', dir_path: 'src'}), undefined);
 });
 
-test('a path a rules file asks about is left to the user in every mode', () => {
-	const asks = userDecides({askRead: ['/app/secret.txt'], askWrite: ['/app/deploy']}, '/app');
-	assert.equal(asks({toolName: 'Edit', path: '/app/deploy/x.sh', input: {}}), true);
-	assert.equal(asks({toolName: 'Edit', path: 'deploy/x.sh', input: {}}), true);
-	assert.equal(asks({toolName: 'Edit', path: '/app/src/x.ts', input: {}}), false);
-	assert.equal(asks({toolName: 'Bash', input: {command: 'cat ./secret.txt'}}), true);
-	assert.equal(asks({toolName: 'Bash', input: {command: 'ls'}}), false);
-	const editable = editableIn(['/app'], ['/app/deploy']);
-	assert.equal(editable('/app/src/x.ts'), true);
-	assert.equal(editable('/app/deploy/x.sh'), false);
-	assert.equal(editable('/etc/passwd'), false);
+test('tools a chat was not given are denied by kind', () => {
+	const rules = policyRules(input({writable: ['/w/proj'], without: ['write', 'bash', 'web']}));
+	for (const [tool, args] of [['write_file', {file_path: '/w/proj/a', content: ''}], ['replace', {file_path: '/w/proj/a'}], ['run_shell_command', {command: 'ls'}], ['web_fetch', {prompt: 'x'}], ['google_web_search', {query: 'x'}]] as const) assert.equal(decide(rules, tool, args), 'deny', tool);
+	assert.equal(decide(rules, 'read_file', {file_path: 'src/a.ts'}), undefined);
 });

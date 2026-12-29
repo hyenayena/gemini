@@ -4,23 +4,22 @@ import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {test} from 'node:test';
 import type {CredentialAccount, Credentials} from '../../../src/api.js';
-import {createGeminiProvider, createHub, MAX_OPEN, MAX_WORKING} from '../src/provider.js';
-import {resolvePaths, type SpawnSpec} from '../src/runtime.js';
-import type {ChatProfile, ChatSession, OpenedChat, UiEvent} from '../src/deps/chat.js';
-import {Store} from '../src/store.js';
-import {createGeminiCommand} from '../src/commands.js';
+import {createGemini} from '../src/adapter.js';
+import {geminiPaths, type SpawnSpec} from '../src/runtime.js';
+import {createHub, createModelCommand, createModelProvider, MAX_OPEN, MAX_WORKING, modelPaths, Store, type ChatProfile, type ChatSession, type OpenedChat, type UiEvent} from '../src/deps/testing.js';
+import {geminiCommand} from '../src/commands.js';
 import {FakeAgent, fakeBridge, mcp, noopLog, tick} from './helpers.js';
 
 const KEY = 'AIza' + 'K3y_'.repeat(9);
 
-const setup = (opts: {key?: boolean; sandbox?: 'on'; problem?: string; noRules?: boolean; onPrompt?: (agent: FakeAgent) => void; onAgent?: (agent: FakeAgent) => void} = {}) => {
+const setup = (opts: {key?: boolean; sandbox?: 'off'; problem?: string; noRules?: boolean; onPrompt?: (agent: FakeAgent) => void; onAgent?: (agent: FakeAgent) => void} = {}) => {
 	const root = mkdtempSync(path.join(tmpdir(), 'gemini-provider-'));
 	const moduleDir = path.join(root, 'modules', 'gemini');
 	mkdirSync(path.join(moduleDir, '.runtime', 'gemini', 'bundle'), {recursive: true});
 	writeFileSync(path.join(moduleDir, '.runtime', 'gemini', 'bundle', 'gemini.js'), '');
 	const dataDir = path.join(root, 'data', 'gemini');
 	mkdirSync(dataDir, {recursive: true});
-	const paths = resolvePaths(dataDir, moduleDir);
+	const paths = geminiPaths(modelPaths(dataDir, moduleDir));
 	const accounts: CredentialAccount[] = opts.key ? [{name: 'mykey', kind: 'gemini-key', fields: {}, secrets: ['key'], disabled: false, missing: []}] : [];
 	const credentials: Credentials = {
 		available: () => true,
@@ -38,15 +37,11 @@ const setup = (opts: {key?: boolean; sandbox?: 'on'; problem?: string; noRules?:
 	// The policy file as each start saw it.
 	const policies: string[] = [];
 	const hub = createHub();
-	const provider = createGeminiProvider(
+	const env = {paths, store, log: noopLog, credentials, env: {PATH: '/bin', ANTHROPIC_API_KEY: 'sk-ant-secret', GEMINI_API_KEY: ''}};
+	const made = createGemini(
+		env,
 		{
-			paths,
-			store,
-			log: noopLog,
-			credentials,
-			env: {PATH: '/bin', ANTHROPIC_API_KEY: 'sk-ant-secret', GEMINI_API_KEY: ''},
 			sandboxProblem: () => opts.problem,
-			...(opts.noRules && {rules: async () => undefined}),
 			spawn: spec => {
 				spawns.push(spec);
 				policies.push(readFileSync(path.join(spec.policyDir, 'yena.toml'), 'utf8'));
@@ -62,9 +57,10 @@ const setup = (opts: {key?: boolean; sandbox?: 'on'; problem?: string; noRules?:
 				return agent.process();
 			},
 		},
-		hub,
 	);
-	return {provider, paths, store, agents, spawns, policies, hub};
+	const provider = createModelProvider(made.adapter, {store, log: noopLog, ...(opts.noRules && {rules: async () => undefined})}, hub);
+	const command = createModelCommand(made.adapter, {store, hub, log: noopLog}, geminiCommand(env, made));
+	return {provider, command, paths, store, agents, spawns, policies, hub};
 };
 
 const notices: string[] = [];
@@ -91,7 +87,7 @@ test('a chat runs on the key, sent in the request, with yena-only settings, the 
 	assert.equal(spec.env['GEMINI_API_KEY'], undefined);
 	assert.equal(spec.env['ANTHROPIC_API_KEY'], undefined);
 	assert.equal(path.dirname(spec.policyDir), paths.policyDir);
-	assert.equal(spec.sandbox, undefined);
+	assert.ok(spec.sandbox, 'the shell is sandboxed unless the user turned that off');
 	assert.deepEqual(spec.include, []);
 	assert.match(readFileSync(paths.settingsFile, 'utf8'), /"selectedType": "gemini-api-key"/);
 	assert.match(readFileSync(path.join(spawns[0]!.policyDir, 'yena.toml'), 'utf8'), /decision = "deny"/);
@@ -127,7 +123,7 @@ test('an unattended run starts fresh, is not recorded and cannot resume a chat o
 });
 
 test('the sandbox wraps gemini in bubblewrap; when it cannot start the shell is off and the chat says so', async () => {
-	const on = setup({key: true, sandbox: 'on'});
+	const on = setup({key: true});
 	const opened = await on.provider.open({origin: 'user', fresh: true}, io);
 	const mounts = on.spawns[0]!.sandbox!;
 	assert.ok(mounts.includes('--ro-bind') && mounts.includes(on.paths.home));
@@ -136,7 +132,7 @@ test('the sandbox wraps gemini in bubblewrap; when it cannot start the shell is 
 	await opened!.flush();
 
 	notices.length = 0;
-	const broken = setup({key: true, sandbox: 'on', problem: 'bubblewrap is not installed'});
+	const broken = setup({key: true, problem: 'bubblewrap is not installed'});
 	const second = await broken.provider.open({origin: 'user', fresh: true}, io);
 	assert.equal(broken.spawns[0]!.sandbox, undefined);
 	assert.match(readFileSync(path.join(broken.spawns[0]!.policyDir, 'yena.toml'), 'utf8'), /toolName = "run_shell_command"\ndecision = "deny"/);
@@ -150,7 +146,6 @@ test('without the rules module the chat only talks: every tool refused, no shell
 	let permission: unknown;
 	const {provider, paths, spawns} = setup({
 		key: true,
-		sandbox: 'on',
 		noRules: true,
 		onPrompt: agent =>
 			void agent
@@ -277,8 +272,7 @@ test('an ask runs beside the chats, but not in a chat that is open', async () =>
 });
 
 test('a new model reaches the open chats', async () => {
-	const {provider, agents, store, paths, hub} = setup({key: true});
-	const command = createGeminiCommand({paths, store, log: noopLog, env: {}, hub});
+	const {provider, agents, command} = setup({key: true});
 	const lines: string[] = [];
 	const ctx = {print: (t: string) => void lines.push(t)} as unknown as Parameters<typeof command.run>[1];
 	const a = (await provider.open({origin: 'user', fresh: true}, io))!;
@@ -482,8 +476,8 @@ test('an ordinary chat may change the instructions and read the skills; an ask, 
 		return names;
 	};
 	assert.ok((await tools({})).includes('edit_instructions'));
-	assert.ok((await tools({})).includes('activate_skill'));
+	assert.ok((await tools({})).includes('skill'));
 	assert.ok(!(await tools({profile: clan})).includes('edit_instructions'));
-	assert.ok(!(await tools({profile: clan})).includes('activate_skill'));
+	assert.ok(!(await tools({profile: clan})).includes('skill'));
 	assert.ok(!(await tools({origin: 'assistant', workspace: {write: []}})).includes('edit_instructions'));
 });

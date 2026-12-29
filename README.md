@@ -7,8 +7,8 @@ Gemini CLI as a chat provider for yena: id `gemini`, label `Gemini CLI`. It driv
 | Category | `integration` |
 | Commands | `gemini` |
 | Settings | the `Gemini` tab |
-| Depends on | `core` (the console tools' texts), `chat` (the contract and `registerChatProvider`), `md` |
-| Optional, loaded at runtime | `rules` (what the chat may touch), `account` (the `gemini-key` kind), `project` |
+| Depends on | [`connector`](../connector/README.md) (all that models share), `chat` (the contract) |
+| Optional, loaded at runtime | `rules` (what the chat may touch), `account` (the `gemini-key` kind) |
 | Credentials | `gemini-key: read` |
 | Not exported | everything (`**`) |
 
@@ -35,9 +35,9 @@ There is no Google sign-in: since 2026-06-18 Google serves personal accounts thr
 |---|---|---|
 | `gemini status` | safe | Shows the state |
 | `gemini model [model]` | confirm | The model of new and open chats, or `default` for new ones |
-| `gemini sandbox [on\|off]` | deny | The shell sandbox of new chats; also the `Shell sandbox` setting |
+| `gemini sandbox [on\|off]` | deny | The shell sandbox of new chats, on by default; also the `Shell sandbox` setting |
 
-`chat ask`, `chat resume`, `chat sessions` and `chat stop` work as for Claude.
+`chat ask`, `chat resume`, `chat sessions` and `chat stop` work as for every model.
 
 ## Credentials and origin
 

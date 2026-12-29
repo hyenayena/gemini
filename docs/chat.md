@@ -2,7 +2,7 @@
 
 The mapping between yena's chat and ACP. Back to the [README](../README.md).
 
-`src/session.ts` holds `GeminiChatSession`, the chat module's `ChatSession`.
+What every model shares (the session, history, auto mode, module chats, the console tools, `YENA.md`, skills) is the [connector](../../connector/README.md)'s; this module holds only what is gemini's own: `src/adapter.ts`, `src/runtime.ts` and `src/policy.ts`.
 
 ## Starting
 
@@ -20,7 +20,7 @@ gemini starts on the first need, with `--acp --admin-policy <dataDir>/policy/<ch
 | A picture | An `image` block before the text |
 | `text-delta` events, then one `text` event per block | Text chunks. A `[MODE_UPDATE] <mode>` chunk changes the mode instead; a chunk marked `_meta.reset` (a retried answer) starts the block over |
 | `thinking` and `thinking-text` | Thoughts (`**subject**` and description) |
-| File cards and command boxes | Tool calls, under Claude Code's names (`src/map.ts`): `Bash` from the command title, `Read`, `Edit` and `Write` from the diff, `Grep`, `WebFetch` |
+| File cards and command boxes | Tool calls, under Claude Code's names (the connector's `map.ts`): `Bash` from the command title, `Read`, `Edit` and `Write` from the diff, `Grep`, `WebFetch` |
 | The plan widget, the context meter, the command hints | Plans, `usage_update`, `available_commands_update` |
 
 ## Modes
@@ -29,7 +29,7 @@ Plan mode is gemini's `plan` session mode. A chat without tools and a module cha
 
 ### Auto mode
 
-`src/auto.ts`. Every action that would ask you goes first to a second gemini, which has no tools. It gets your last six messages and the action, and answers `allow` or `ask`.
+The connector's `auto.ts`. Every action that would ask you goes first to a second gemini, which has no tools. It gets your last six messages and the action, and answers `allow` or `ask`.
 
 - **Only a clear `allow` runs.** A refusal, an error, a timeout (60 s) or an action over 16,000 characters is asked, with the reason shown. It never refuses by itself.
 - **Not checked:** edits inside a writable folder run without the check, as in `acceptEdits`.
@@ -40,7 +40,7 @@ Plan mode is gemini's `plan` session mode. A chat without tools and a module cha
 
 ## Instructions (`YENA.md`)
 
-`src/instructions.ts`. The `YENA.md` of the md hub (`<YENA_DATA>/md/YENA.md`), the one every model of yena gets, goes into every start of a chat and of `chat ask`. So its text goes to Google (the user's decision).
+The connector's `instructions.ts`. The `YENA.md` of the md hub (`<YENA_DATA>/md/YENA.md`), the one every model of yena gets, goes into every start of a chat and of `chat ask`. So its text goes to Google (the user's decision).
 
 - **Its name:** the model sees it as `GEMINI.md`. That is only a name in the text it gets; no such file exists.
 - **Changing it:** with the `edit_instructions` tool, see [The console tools](#the-console-tools).
@@ -52,7 +52,7 @@ Plan mode is gemini's `plan` session mode. A chat without tools and a module cha
 
 - **Interrupt** sends `session/cancel`. When gemini does not end the prompt within 8 s it is stopped, and the next message loads the session again.
 - **Timeout:** a turn times out after 10 minutes of silence. Waiting for your answer or for a console command does not count.
-- **Fork and rewind:** gemini cannot copy a session over ACP, so a fork is a new session whose first message carries the conversation so far as text (`src/seed.ts`, the last 200,000 characters; tool calls are not in it). A rewind carries it up to the chosen message. Files are not restored. A fork nobody wrote in is not listed.
+- **Fork and rewind:** gemini cannot copy a session over ACP, so a fork is a new session whose first message carries the conversation so far as text (the connector's `seed.ts`, the last 200,000 characters; tool calls are not in it). A rewind carries it up to the chosen message. Files are not restored. A fork nobody wrote in is not listed.
 - **Model:** `gemini model <model>` also reaches the open chats (`session/set_model`): at once, or with the next message while a chat answers.
 
 ## Several chats
@@ -63,7 +63,7 @@ Plan mode is gemini's `plan` session mode. A chat without tools and a module cha
 
 ## Module chats
 
-Chat profiles, for example `clan` (`src/table.ts`, `src/aside.ts`).
+Chat profiles, for example `clan` (the connector's `table.ts`, the connector's `aside.ts`).
 
 - **The moderator** is the chat's gemini. The profile's system prompt replaces gemini's own (`GEMINI_SYSTEM_MD`). Its only tools are `Agent` and `SendMessage` of a small MCP server of yena's (`yenatable`); the admin policy denies every other one.
 - **Each character** is another gemini process started the same way, with no tools, on the model of its tier: `flash-lite` for light, `flash` for standard, `pro` for strong and max. It remembers the conversation while the chat is open, stops after the profile's idle time and loads it again when called.
@@ -74,7 +74,7 @@ Chat profiles, for example `clan` (`src/table.ts`, `src/aside.ts`).
 
 ## The console tools
 
-With `commandBridge` (a chat of the service or a window) the chat gets yena's console as three tools, `list_commands`, `run_command` and `read_output`, the same as in the claude module (`src/console.ts`), `edit_instructions` as a fourth and `activate_skill` as a fifth. A read-only chat (`chat ask`) and a chat without rules have none.
+With `commandBridge` (a chat of the service or a window) the chat gets yena's console as three tools, `list_commands`, `run_command` and `read_output`, the same for every model (the connector's `console.ts`), `edit_instructions` as a fourth and `skill` as a fifth. A read-only chat (`chat ask`) and a chat without rules have none.
 
 **The server** is an MCP server on `127.0.0.1`, one for every start of the CLI. It has a random port, a random bearer token and a random name (`yena` and 8 hex digits: a project's own config could name a server too, and must not pass for this one). It refuses a request with an `Origin` or another `Host`, and closes with the CLI.
 
@@ -84,7 +84,7 @@ With `commandBridge` (a chat of the service or a window) the chat gets yena's co
 - You confirm each change on a diff, in auto mode too. `acceptEdits` makes it at once, plan mode refuses it.
 - Module chats and subchats do not have it, nor does a chat whose rules close the file to reading or writing.
 
-**`activate_skill`** (`src/skills.ts`) reads yena's skills, the ones Claude has too: of the installed modules and of the md hub.
+**`skill`** (the connector's `skills.ts`) reads yena's skills, the same for every model: of the installed modules and of the md hub.
 
 - Their names and descriptions are in the tool's description.
 - Reading one asks nobody. Only the skill's own folder is read, and a `.yenarules` deny-read holds.
@@ -93,7 +93,7 @@ With `commandBridge` (a chat of the service or a window) the chat gets yena's co
 **Permissions** of the other three are the console's: a `safe` command runs, a `confirm` one asks you (a `Command` prompt), a `deny` one is refused.
 
 - "Always" holds for that command until the chat closes.
-- Asked every time: `chat start`, `chat send`, `claude tier`, `claude auth`, `export`, and everything in plan mode.
+- Asked every time: `chat start`, `chat send`, `export`, the `model` and `tier` commands of any provider, and everything in plan mode.
 - An interrupt takes the question back and ends the command.
 - A call may take 590 s; comments in the answer's stream keep it alive meanwhile.
 

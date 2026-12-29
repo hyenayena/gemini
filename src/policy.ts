@@ -1,78 +1,22 @@
-import {existsSync, lstatSync} from 'node:fs';
+import {lstatSync} from 'node:fs';
 import path from 'node:path';
-import {CONSOLE_TOOLS} from './console.js';
-import {consoleToolName} from './map.js';
+import {cleanParent, CONSOLE_TOOLS, isInside, literal, uniq, type ChatPolicy} from './deps/connector.js';
 
 // What gemini may touch. Gemini CLI has no kernel sandbox of its own on Linux, so yena writes two layers before
 // every start: an admin-tier policy file (its rules outrank the user tier and every "allow always"), and, with the
 // shell sandbox on, the bubblewrap mounts gemini runs in.
 
-export type PolicyInput = {
+export type PolicyInput = ChatPolicy & {
 	// The folder chats start in (gemini's workspace).
 	cwd: string;
-	// Folders gemini may write: the isolated projects, their docs and stages.
-	writable: string[];
-	// Readable but never writable, even inside a writable folder: rules files, deny-write paths.
-	readOnly: string[];
-	// Never readable: secrets of other modules, deny-read paths.
-	deny: string[];
-	askRead: string[];
-	askWrite: string[];
 	// Gemini's own home (HOME); in the sandbox it stays writable, its settings file read-only.
 	home: string;
 	// The shell tool: off when the sandbox is wanted but bubblewrap cannot start.
 	shell: boolean;
-	readOnlyChat?: boolean;
-	// No rules module: every tool is refused.
-	toolsOff?: boolean;
 };
 
-const GLOB = /[*?[\]]/;
-
-const exists = (p: string): boolean => {
-	try {
-		lstatSync(p);
-		return true;
-	} catch {
-		return false;
-	}
-};
-
-// A literal path for a mount: absolute, normal, no glob characters, existing. A path with glob characters is covered
-// by its nearest clean parent.
-export function literal(p: string): string | undefined {
-	if (!path.isAbsolute(p) || p.includes('\0') || p.includes('\n')) return undefined;
-	let q = path.normalize(p);
-	while (GLOB.test(q) && q !== '/') q = path.dirname(q);
-	if (q === '/' || !exists(q)) return undefined;
-	return q;
-}
-
-const uniq = (list: (string | undefined)[]): string[] => [...new Set(list.filter((p): p is string => p !== undefined))].sort();
-
-export const isInside = (p: string, dirs: readonly string[]): boolean => {
-	const n = path.normalize(p);
-	return dirs.some(d => n === d || n.startsWith(d.endsWith('/') ? d : `${d}/`));
-};
-
-const cleanParent = (p: string): string => {
-	let q = path.normalize(p);
-	while (GLOB.test(q) && q !== '/') q = path.dirname(q);
-	return q;
-};
-
-// Whether a rules file keeps this action for the user, so that auto mode has no say. A command or another tool is
-// matched by its text, by the last part of the path too: one question too many is better than one too few.
-export const userDecides = (input: Pick<PolicyInput, 'askRead' | 'askWrite'>, cwd: string) => (r: {toolName: string; path?: string; input: Record<string, unknown>}): boolean => {
-	const asked = [...input.askRead, ...input.askWrite].map(cleanParent);
-	if (asked.length === 0) return false;
-	if (r.path !== undefined && isInside(path.resolve(cwd, r.path), asked)) return true;
-	if (r.toolName === 'Edit' || r.toolName === 'Write') return false;
-	const text = JSON.stringify(r.input);
-	return asked.some(p => p === '/' || text.includes(path.basename(p)));
-};
-
-export const presentDirs = (dirs: readonly string[]): string[] => dirs.filter(d => existsSync(d));
+/** How gemini names a tool of an MCP server. */
+export const serverToolName = (server: string, tool: string): string => `mcp_${server}_${tool}`;
 
 // --- the policy file
 
@@ -90,8 +34,7 @@ const reEscape = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 // The path as written in a policy rule: glob characters cut back to the clean parent, like the mounts.
 const rulePath = (p: string): string | undefined => {
 	if (!ruleSafe(p)) return undefined;
-	let q = path.normalize(p);
-	while (GLOB.test(q) && q !== '/') q = path.dirname(q);
+	const q = cleanParent(p);
 	return q === '/' ? undefined : q.replace(/\/$/, '');
 };
 
@@ -160,6 +103,9 @@ const ruleToml = (r: Rule): string =>
 // Modes in which yena decides about writes; plan mode keeps gemini's own read-only rules.
 const WRITE_MODES = ['default', 'autoEdit', 'yolo'];
 
+// What gemini calls the tools of each kind. A rule with no pattern also takes the tool out of what the model sees.
+const KINDS = {read: PATH_TOOLS.filter(t => !WRITE_TOOLS.includes(t)), write: WRITE_TOOLS, bash: [SHELL_TOOL], web: ['google_web_search', 'web_fetch']};
+
 export const TOOLS_OFF_MESSAGE = 'This chat has no tools: the rules module is not installed';
 
 // server: the name of the console's MCP server in this start, when the chat has it.
@@ -180,7 +126,8 @@ export function policyRules(input: PolicyInput, server?: string): Rule[] {
 	// MCP servers would run inside the chat without yena's say.
 	rules.push({tools: 'mcp_*', decision: 'deny', priority: 980, message: 'MCP servers are off in yena'});
 	// Yena's own console asks for itself, per command. Named one by one: gemini does not match a wildcard to a server.
-	if (server !== undefined) rules.push({tools: CONSOLE_TOOLS.map(t => consoleToolName(server, t)), decision: 'allow', priority: 990});
+	if (server !== undefined) rules.push({tools: CONSOLE_TOOLS.map(t => serverToolName(server, t)), decision: 'allow', priority: 990});
+	for (const kind of input.without ?? []) rules.push({tools: KINDS[kind], decision: 'deny', priority: 999, message: 'This chat was not given this tool; if the work needs it, say so in your report'});
 	if (!input.shell || input.readOnlyChat) {
 		rules.push({tools: SHELL_TOOL, decision: 'deny', priority: 999, message: input.readOnlyChat ? 'This chat is read-only' : 'The shell is off: the sandbox cannot start here'});
 	}
