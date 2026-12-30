@@ -2,11 +2,11 @@ import assert from 'node:assert/strict';
 import {existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
-import {test} from 'node:test';
+import {after, test} from 'node:test';
 import type {CredentialAccount, Credentials} from '../../../src/api.js';
 import {createGemini} from '../src/adapter.js';
 import {geminiPaths, type SpawnSpec} from '../src/runtime.js';
-import {createHub, createModelCommand, createModelProvider, MAX_OPEN, MAX_WORKING, modelPaths, Store, type ChatProfile, type ChatSession, type OpenedChat, type UiEvent} from '../src/deps/testing.js';
+import {createHub, createModelCommand, createModelProvider, modelPaths, setChatLimit, Store, type ChatProfile, type ChatSession, type OpenedChat, type UiEvent} from '../src/deps/testing.js';
 import {geminiCommand} from '../src/commands.js';
 import {FakeAgent, fakeBridge, mcp, noopLog, tick} from './helpers.js';
 
@@ -216,11 +216,10 @@ const hold = (agent: FakeAgent): void => {
 	agent.events.on('session/cancel', () => agent.reply(agent.received.filter(m => m.method === 'session/prompt').at(-1)!.id!, {stopReason: 'cancelled'}));
 };
 
-test('chats run side by side: their own answers, eight at most, four at work, stopped one by one', async () => {
+test('chats run side by side: their own answers, as many at work as the user allows, stopped one by one', async () => {
 	const {provider, agents, hub} = setup({key: true});
 	const chats: OpenedChat[] = [];
-	for (let i = 0; i < MAX_OPEN; i++) chats.push((await provider.open({origin: 'user', fresh: true}, io))!);
-	await assert.rejects(provider.open({origin: 'user', fresh: true}, io), /8 chats are open here/);
+	for (let i = 0; i < 8; i++) chats.push((await provider.open({origin: 'user', fresh: true}, io))!);
 	chats[0]!.session.send('one');
 	chats[1]!.session.send('two');
 	await Promise.all([idle(chats[0]!.session), idle(chats[1]!.session)]);
@@ -228,12 +227,14 @@ test('chats run side by side: their own answers, eight at most, four at work, st
 	assert.deepEqual((await provider.history('sess-2')).map(m => m.text), ['two', 'answer to two']);
 
 	agents.forEach(hold);
-	for (let i = 0; i < MAX_WORKING; i++) chats[i]!.session.send('work');
+	setChatLimit(4);
+	after(() => setChatLimit(undefined));
+	for (let i = 0; i < 4; i++) chats[i]!.session.send('work');
 	assert.throws(() => chats[5]!.session.send('more'), /4 chats are working right now/);
 	assert.equal(chats[5]!.session.state, 'idle');
 	const running = await provider.running();
-	assert.equal(running.sessions.length, MAX_OPEN);
-	assert.equal(running.sessions.filter(s => s.state === 'running').length, MAX_WORKING);
+	assert.equal(running.sessions.length, 8);
+	assert.equal(running.sessions.filter(s => s.state === 'running').length, 4);
 	while (agents.slice(0, 4).some(a => !a.received.some(m => m.method === 'session/prompt' && m.params.prompt.at(-1).text === 'work'))) await tick(2);
 	await assert.rejects(provider.stop('nope'), /No running session matches/);
 	await assert.rejects(provider.stop('sess-'), /Several running sessions match/);
