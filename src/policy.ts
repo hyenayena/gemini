@@ -176,13 +176,17 @@ export function settingsJson(): string {
 		mcpServers: {},
 		skills: {enabled: false},
 		ide: {enabled: false},
+		// Its own tool for a plan tells no client; yena gives one that does.
+		useWriteTodos: false,
 	};
 	return `${JSON.stringify(settings, null, '\t')}\n`;
 }
 
 // --- the bubblewrap sandbox
 
-export type SandboxInput = PolicyInput & {settingsFile: string; tmp: string};
+// `program`: the folder of gemini itself and the name it is shown under, for its own folder may be denied (yena installs
+// its modules in the data root, which is closed to every chat).
+export type SandboxInput = PolicyInput & {settingsFile: string; tmp: string; program?: {from: string; to: string}};
 
 const under = (p: string, dir: string): boolean => p === dir || p.startsWith(`${dir}/`);
 
@@ -190,7 +194,11 @@ const under = (p: string, dir: string): boolean => p === dir || p.startsWith(`${
 // environments), its home and the isolated projects writable, read-only and denied paths masked last so they win.
 export function bwrapArgs(input: SandboxInput): string[] {
 	const tmpOk = (p: string): boolean => !under(p, input.tmp) && !under(p, '/proc') && !under(p, '/dev');
-	const deny = uniq(input.deny.map(literal)).filter(tmpOk);
+	const denied = uniq(input.deny.map(literal)).filter(tmpOk);
+	const isDir = (p: string): boolean => lstatSync(p).isDirectory();
+	// What lies in a denied folder is shut with it, and nothing can be mounted there any more.
+	const shut = denied.filter(isDir);
+	const deny = denied.filter(p => !shut.some(d => p !== d && under(p, d)));
 	const readOnly = uniq([...input.readOnly.map(literal), literal(input.settingsFile)]).filter(tmpOk);
 	const writable = input.readOnlyChat ? [] : uniq(input.writable.map(literal)).filter(p => tmpOk(p) && !deny.some(d => under(p, d)));
 	const args = [
@@ -201,12 +209,13 @@ export function bwrapArgs(input: SandboxInput): string[] {
 		'--unshare-user', '--unshare-pid', '--unshare-ipc', '--unshare-uts',
 		'--die-with-parent', '--new-session',
 	];
+	if (input.program) args.push('--ro-bind', input.program.from, input.program.to);
 	const home = literal(input.home);
 	if (home) args.push('--bind', home, home);
 	for (const w of writable) args.push('--bind', w, w);
 	for (const r of readOnly) args.push('--ro-bind', r, r);
 	for (const d of deny) {
-		if (lstatSync(d).isDirectory()) args.push('--tmpfs', d, '--remount-ro', d);
+		if (isDir(d)) args.push('--tmpfs', d, '--remount-ro', d);
 		else args.push('--ro-bind', '/dev/null', d);
 	}
 	args.push('--chdir', input.cwd);

@@ -70,6 +70,7 @@ test('settings: an API key, no updates, telemetry, hooks or MCP servers', () => 
 	assert.equal(s['telemetry'].enabled, false);
 	assert.equal(s['hooksConfig'].enabled, false);
 	assert.deepEqual(s['mcpServers'], {});
+	assert.equal(s['useWriteTodos'], false, 'its plan would be seen by nobody');
 });
 
 test('bubblewrap: the root read-only, home and projects writable, secrets masked last', () => {
@@ -101,6 +102,21 @@ test('bubblewrap: the root read-only, home and projects writable, secrets masked
 	assert.deepEqual(args.slice(-2), ['--chdir', proj]);
 	const ro = bwrapArgs({...input({cwd: proj, home, writable: [proj], readOnlyChat: true}), settingsFile: path.join(home, '.gemini', 'settings.json'), tmp: '/run-tmp'});
 	assert.ok(!ro.join(' ').includes(`--bind ${proj}`));
+});
+
+test('gemini is shown under another name, so the folder it is installed in stays masked, and what lies in it is not mounted again', () => {
+	const root = dir();
+	const home = path.join(root, 'home');
+	const modules = path.join(root, 'modules');
+	const from = path.join(modules, 'gemini');
+	mkdirSync(home);
+	mkdirSync(from, {recursive: true});
+	mkdirSync(path.join(modules, 'core'));
+	const line = bwrapArgs({...input({cwd: root, home, deny: [path.join(modules, 'core'), modules]}), settingsFile: path.join(home, 'none'), tmp: '/run-tmp', program: {from, to: '/run-tmp/gemini-program'}}).join(' ');
+	const shown = line.indexOf(`--ro-bind ${from} /run-tmp/gemini-program`);
+	assert.ok(line.indexOf('--tmpfs /run-tmp') < shown, 'into its own /tmp');
+	assert.ok(shown < line.indexOf(`--tmpfs ${modules} --remount-ro ${modules}`), 'taken from its folder before that is masked');
+	assert.ok(!line.includes(path.join(modules, 'core')));
 });
 
 test('the isolated projects join the workspace; a folder with a comma is left out', () => {

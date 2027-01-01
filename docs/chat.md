@@ -21,7 +21,8 @@ gemini starts on the first need, with `--acp --admin-policy <dataDir>/policy/<ch
 | `text-delta` events, then one `text` event per block | Text chunks. A `[MODE_UPDATE] <mode>` chunk changes the mode instead; a chunk marked `_meta.reset` (a retried answer) starts the block over |
 | `thinking` and `thinking-text` | Thoughts (`**subject**` and description) |
 | File cards and command boxes | Tool calls, under Claude Code's names (the connector's `map.ts`): `Bash` from the command title, `Read`, `Edit` and `Write` from the diff, `Grep`, `WebFetch` |
-| The plan widget, the context meter, the command hints | Plans, `usage_update`, `available_commands_update` |
+| The plan | yena's tool `update_plan`: gemini tells no plan over ACP, so its own tool for one is off (`useWriteTodos`) |
+| The context meter, the command hints | `usage_update`, `available_commands_update` |
 
 ## Modes
 

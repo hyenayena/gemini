@@ -117,7 +117,13 @@ export function spawnAgent(spec: SpawnSpec): AgentProcess {
 
 export const isInstalled = (paths: Paths): boolean => existsSync(paths.script);
 
-export const sandboxMounts = (paths: Paths, input: PolicyInput): string[] => bwrapArgs({...input, settingsFile: paths.settingsFile, tmp: tmpdir()});
+/** The mounts of a start and where gemini's script is inside them. */
+export function sandboxMounts(paths: Paths, input: PolicyInput): {sandbox: string[]; script: string} {
+	const tmp = tmpdir();
+	const from = path.dirname(path.dirname(paths.script));
+	const to = path.join(tmp, 'gemini-program');
+	return {sandbox: bwrapArgs({...input, settingsFile: paths.settingsFile, tmp, program: {from, to}}), script: path.join(to, path.relative(from, paths.script))};
+}
 
 // --- whether bubblewrap works here
 
@@ -135,12 +141,12 @@ type Run = (cmd: string, args: string[], opts: {stdio: 'ignore'; timeout: number
 // Why the sandbox cannot run here, or undefined when it can.
 export function sandboxProblem(pathVar: string | undefined, run: Run = spawnSync, exists: (file: string) => boolean = isExecutable): string | undefined {
 	const dirs = (pathVar ?? '').split(path.delimiter).filter(Boolean);
-	if (!dirs.some(dir => exists(path.join(dir, 'bwrap')))) return 'bubblewrap is not installed (rebuild the image: ./yena build, then ./yena rebuild)';
+	if (!dirs.some(dir => exists(path.join(dir, 'bwrap')))) return 'bubblewrap is not installed (rebuild the image: ./yenapi build, then ./yenapi rebuild)';
 	const args = ['--ro-bind', '/', '/', '--dev', '/dev', '--tmpfs', '/proc', '--unshare-user', '--unshare-pid', '--die-with-parent', '--', 'true'];
 	try {
 		if (run('bwrap', args, {stdio: 'ignore', timeout: 5000}).status === 0) return undefined;
 	} catch {
 		// quiet: reported below
 	}
-	return 'bubblewrap cannot create its namespaces in this container (recreate it with the seccomp profile from compose.yaml: ./yena rebuild)';
+	return 'bubblewrap cannot create its namespaces in this container (recreate it with the seccomp profile from compose.yaml: ./yenapi rebuild)';
 }
