@@ -122,8 +122,9 @@ export function createGemini({paths: base, store, log, env, credentials}: Omit<M
 						cwd,
 						env: {...own, ...(instructions !== undefined && {GEMINI_CLI_SYSTEM_SETTINGS_PATH: writeInstructions(paths, policyDir, instructions)})},
 						policyDir,
-						// The files chats pass to one another too: gemini reads nothing outside its workspace. The policy keeps it from writing there.
-						include: presentDirs(policy.toolsOff ? [] : [...(policy.readOnlyChat ? [] : policy.writable), path.join(path.dirname(paths.dataDir), 'files', 'shared')]).filter(d => d !== paths.projectDir),
+						// What it was given to read and the files chats pass to one another too: gemini reads nothing outside its workspace. The
+						// policy keeps it from writing there.
+						include: presentDirs(policy.toolsOff ? [] : [...(policy.readOnlyChat ? [] : policy.writable), ...(policy.given ?? []), path.join(path.dirname(paths.dataDir), 'files', 'shared')]).filter(d => d !== paths.projectDir),
 						...withModel,
 						...(sandbox.on && {sandbox: sandboxMounts(paths, input)}),
 					});

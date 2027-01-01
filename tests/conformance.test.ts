@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import {mkdirSync} from 'node:fs';
+import path from 'node:path';
 import {after, test} from 'node:test';
 import type {ChatPolicy} from '../src/deps/connector.js';
 import {policyRules, WRITE_TOOLS, type PolicyInput} from '../src/policy.js';
@@ -37,7 +39,7 @@ const spied = async () => {
 			return seen.policy;
 		},
 	};
-	return {spy, seen};
+	return {spy: {...spy, ...(rules.reachOf && {reachOf: rules.reachOf})}, seen};
 };
 
 test('the policy gemini writes is at least as strict as the rules module\'s', async () => {
@@ -66,4 +68,20 @@ test('without the rules module every tool is refused', async () => {
 		assert.equal(decide(rules, tool, {file_path: fx.paths.writable}), 'deny', tool);
 		assert.equal(decide(rules, tool, {}, 'plan'), 'deny', `${tool} in plan mode`);
 	}
+});
+
+test('a chat that was given only a part reads nothing else of the projects and the hub', async () => {
+	const {spy, seen} = await spied();
+	const root = (await fx.request.projects!.read())!.roots[0]!;
+	const [mine, other] = ['mine', 'other'].map(n => path.join(root, n)) as [string, string];
+	const knowledge = path.join(paths.hubDir, 'guides');
+	for (const d of [mine, other, knowledge, path.join(paths.hubDir, 'skills')]) mkdirSync(d, {recursive: true});
+	const policy = await gatherPolicy(adapter, {kind: 'chat', log: noopLog, projects, rules: spy, workspace: {write: [], read: [mine]}});
+	assert.deepEqual(policy.given, [mine]);
+	const judge = judgeOf(policyRules(withShell(policy)));
+	const closed = (p: string) => ({path: path.join(p, 'a.txt'), access: 'read' as const, want: 'deny' as const, why: 'not given'});
+	assert.deepEqual(await checkConformance(seen.policy!, judge, [closed(other), closed(knowledge)]), []);
+	for (const open of [mine, path.join(paths.hubDir, 'skills')]) assert.equal(judge(path.join(open, 'a.txt'), 'read'), 'allow', open);
+	const {reachOf: _, ...old} = spy;
+	await assert.rejects(gatherPolicy(adapter, {kind: 'chat', log: noopLog, projects, rules: old, workspace: {write: [], read: [mine]}}), /update it: mod install rules/);
 });
