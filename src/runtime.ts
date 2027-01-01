@@ -135,12 +135,12 @@ type Run = (cmd: string, args: string[], opts: {stdio: 'ignore'; timeout: number
 // Why the sandbox cannot run here, or undefined when it can.
 export function sandboxProblem(pathVar: string | undefined, run: Run = spawnSync, exists: (file: string) => boolean = isExecutable): string | undefined {
 	const dirs = (pathVar ?? '').split(path.delimiter).filter(Boolean);
-	if (!dirs.some(dir => exists(path.join(dir, 'bwrap')))) return 'bubblewrap is not installed (rebuild the image: ./yena build, then ./yena rebuild)';
+	if (!dirs.some(dir => exists(path.join(dir, 'bwrap')))) return 'bubblewrap is not installed (rebuild the image: ./yenapi build, then ./yenapi rebuild)';
 	const args = ['--ro-bind', '/', '/', '--dev', '/dev', '--tmpfs', '/proc', '--unshare-user', '--unshare-pid', '--die-with-parent', '--', 'true'];
 	try {
 		if (run('bwrap', args, {stdio: 'ignore', timeout: 5000}).status === 0) return undefined;
 	} catch {
 		// quiet: reported below
 	}
-	return 'bubblewrap cannot create its namespaces in this container (recreate it with the seccomp profile from compose.yaml: ./yena rebuild)';
+	return 'bubblewrap cannot create its namespaces in this container (recreate it with the seccomp profile from compose.yaml: ./yenapi rebuild)';
 }
