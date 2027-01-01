@@ -70,6 +70,7 @@ test('settings: an API key, no updates, telemetry, hooks or MCP servers', () => 
 	assert.equal(s['telemetry'].enabled, false);
 	assert.equal(s['hooksConfig'].enabled, false);
 	assert.deepEqual(s['mcpServers'], {});
+	assert.equal(s['useWriteTodos'], false, 'its plan would be seen by nobody');
 });
 
 test('bubblewrap: the root read-only, home and projects writable, secrets masked last', () => {

@@ -81,6 +81,7 @@ export function createGemini({paths: base, store, log, env, credentials}: Omit<M
 		// Gemini's own names of its current models.
 		tiers: {light: 'flash-lite', standard: 'flash', strong: 'pro', max: 'pro'},
 		alias: 'GEMINI.md',
+		planTool: true,
 		own: {readOnly: [paths.policyDir, paths.settingsFile], asksReadOnly: true},
 		redact: keys.redact,
 		admit: async () => void (await key()),

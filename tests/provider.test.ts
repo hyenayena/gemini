@@ -478,6 +478,8 @@ test('an ordinary chat may change the instructions and read the skills; an ask, 
 	};
 	assert.ok((await tools({})).includes('edit_instructions'));
 	assert.ok((await tools({})).includes('skill'));
+	assert.ok((await tools({})).includes('update_plan'));
+	assert.ok(!(await tools({profile: clan})).includes('update_plan'));
 	assert.ok(!(await tools({profile: clan})).includes('edit_instructions'));
 	assert.ok(!(await tools({profile: clan})).includes('skill'));
 	assert.ok(!(await tools({origin: 'assistant', workspace: {write: []}})).includes('edit_instructions'));

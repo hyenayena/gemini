@@ -176,6 +176,8 @@ export function settingsJson(): string {
 		mcpServers: {},
 		skills: {enabled: false},
 		ide: {enabled: false},
+		// Its own tool for a plan tells no client; yena gives one that does.
+		useWriteTodos: false,
 	};
 	return `${JSON.stringify(settings, null, '\t')}\n`;
 }
