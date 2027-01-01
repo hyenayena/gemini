@@ -1,6 +1,6 @@
 {
 	"name": "gemini",
-	"version": "0.2.2",
+	"version": "0.2.3",
 	"category": "integration",
 	"description": "Gemini CLI integration",
 	"deviations": {
@@ -17,11 +17,11 @@
 	"dependencies": {
 		"connector": {
 			"source": "connector",
-			"version": "^0.1.2"
+			"version": "^0.1.6"
 		},
 		"chat": {
 			"source": "chat",
-			"version": "^0.7.66"
+			"version": "^0.7.73"
 		},
 		"account": {
 			"source": "account",
