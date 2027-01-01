@@ -127,7 +127,7 @@ export function createGemini({paths: base, store, log, env, credentials}: Omit<M
 						// policy keeps it from writing there.
 						include: presentDirs(policy.toolsOff ? [] : [...(policy.readOnlyChat ? [] : policy.writable), ...(policy.given ?? []), path.join(path.dirname(paths.dataDir), 'files', 'shared')]).filter(d => d !== paths.projectDir),
 						...withModel,
-						...(sandbox.on && {sandbox: sandboxMounts(paths, input)}),
+						...(sandbox.on && sandboxMounts(paths, input)),
 					});
 				},
 				// It needs no sandbox, for it runs nothing.

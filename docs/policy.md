@@ -35,6 +35,7 @@ On by default (`gemini sandbox off` turns it off). Gemini runs inside bubblewrap
 - **Writable:** only its home and the isolated projects with their docs and stages.
 - **Read-only:** the rules files, deny-write paths and `settings.json`.
 - **Masked:** every denied path (an empty read-only tmpfs over a folder, `/dev/null` over a file).
+- **Gemini's own program:** mounted read-only as `gemini-program` in its `/tmp` and started from there, because yena installs its modules in the data root, which is closed to every chat.
 - **Globs:** only existing, literal paths are mounted; a path with glob characters is covered by its nearest clean parent.
 - **Network:** stays open.
 - **When bubblewrap cannot start** (`bwrap` missing, or no user namespaces) the chat says so and runs without the sandbox and without the shell.

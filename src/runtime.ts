@@ -117,7 +117,13 @@ export function spawnAgent(spec: SpawnSpec): AgentProcess {
 
 export const isInstalled = (paths: Paths): boolean => existsSync(paths.script);
 
-export const sandboxMounts = (paths: Paths, input: PolicyInput): string[] => bwrapArgs({...input, settingsFile: paths.settingsFile, tmp: tmpdir()});
+/** The mounts of a start and where gemini's script is inside them. */
+export function sandboxMounts(paths: Paths, input: PolicyInput): {sandbox: string[]; script: string} {
+	const tmp = tmpdir();
+	const from = path.dirname(path.dirname(paths.script));
+	const to = path.join(tmp, 'gemini-program');
+	return {sandbox: bwrapArgs({...input, settingsFile: paths.settingsFile, tmp, program: {from, to}}), script: path.join(to, path.relative(from, paths.script))};
+}
 
 // --- whether bubblewrap works here
 
